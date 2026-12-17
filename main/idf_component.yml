@@ -1,0 +1,19 @@
+dependencies:
+  idf: ">=6.2"
+  esp-mosaico-bsp:
+    version: "*"
+    override_path: "../../esp-mosaico-vibe/submodule/esp-mosaico-bsp/components/esp-mosaico-bsp"
+  esp_iris:
+    version: "*"
+    override_path: "../../esp-mosaico-vibe/submodule/esp-mosaico-utils/ESP-Iris/components/esp_iris"
+  espressif/esp-gsp: "==1.12.1"
+  david-cermak/libssh: "==0.12.2"
+  # The BSP display adapter uses headers deprecated by LVGL 9.6.
+  lvgl/lvgl: "==9.5.0"
+  # Keep the qualified BSP drivers when resolving the camera dependency graph.
+  espressif/esp_codec_dev:
+    version: "==2.0.0-beta5"
+    require: "no"
+  espressif/bmi270_sensor:
+    version: "==0.4.1"
+    require: "no"

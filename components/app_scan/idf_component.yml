@@ -1,0 +1,10 @@
+targets:
+  - esp32s31
+
+dependencies:
+  mosaico_module_camera:
+    path: "../../../esp-mosaico-vibe/submodule/esp-mosaico-bsp/components/mosaico_module_camera"
+    require: private
+  espressif/quirc:
+    version: "==1.2.0~1"
+    require: private

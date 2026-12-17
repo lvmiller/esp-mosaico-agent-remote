@@ -1,0 +1,15 @@
+# Keep the OTA writer only in the retained factory Recovery image. The normal
+# application exposes the enter-Recovery RPC through iris_ota_support_start().
+# CONFIG_ESP_IRIS_OTA is not set
+CONFIG_ESP_IRIS_USB_PRODUCT="ESP-Iris Mosaico agent_remote"
+CONFIG_ESP_IRIS_HEALTH_TIMEOUT_MS=45000
+
+# libssh 0.12.2 compiles its terminal helpers even for key-only clients.
+CONFIG_VFS_SUPPORT_TERMIOS=y
+
+# Do not persist a second credential copy, calibration or DHCP lease.
+# CONFIG_ESP_WIFI_NVS_ENABLED is not set
+# CONFIG_ESP_PHY_CALIBRATION_AND_DATA_STORAGE is not set
+# CONFIG_LWIP_DHCP_RESTORE_LAST_IP is not set
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+CONFIG_LWIP_MAX_SOCKETS=20

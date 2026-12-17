@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "steps": [
+    {"action":"wait_visible","name":"dashboard","visible":true},
+    {"action":"tap","name":"lock"},
+    {"action":"wait_visible","name":"gate","visible":true},
+    {"action":"wait_visible","name":"sleep","visible":true,"max_frames":1200},
+    {"action":"expect_visible","name":"gate","visible":false},
+    {"action":"screenshot","file":"asleep.png"},
+    {"action":"wait_visible","name":"gate","visible":true,"max_frames":600},
+    {"action":"expect_visible","name":"sleep","visible":false},
+    {"action":"expect_visible","name":"dashboard","visible":false},
+    {"action":"expect_visible","name":"editor","visible":false},
+    {"action":"screenshot","file":"awake.png"},
+    {"action":"tap","name":"open"},
+    {"action":"wait_visible","name":"editor","visible":true}
+  ]
+}

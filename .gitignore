@@ -1,0 +1,75 @@
+# Shared offline recovery kits are separate from application sources.
+/recovery/
+
+# Build outputs and downloaded dependencies
+build/
+build_*/
+build-*/
+cmake-build-*/
+managed_components/
+sdkconfig
+sdkconfig.old
+sdkconfig.backup
+sdkconfig.local.defaults
+compile_commands.json
+CMakeFiles/
+CMakeCache.txt
+.ninja_*
+*.o
+*.obj
+*.elf
+*.map
+*.irisfw
+
+# Local runtimes and caches
+.venv*/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.cache/
+.codex-runs/
+*.log
+*.tmp
+
+# Local diagnostics and generated pairing/network files
+.gateway
+*.gateway
+*.dump
+coredump*.bin
+pairing*.png
+pair-qr*.png
+pair_qr*.png
+scan*.png
+qr.png
+!/components/app_remote/ui/qr.png
+peers.json
+net_target.h
+
+# Local credentials (example configuration remains versioned)
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+.ssh/
+id_rsa
+id_dsa
+id_ecdsa
+id_ecdsa_sk
+id_ed25519
+id_ed25519_sk
+ssh_host_*_key
+*.ppk
+
+# Editors and operating systems
+.idea/
+.vscode/
+*.swp
+*~
+.DS_Store
+Thumbs.db
+
+# Keep sdkconfig*.defaults, idf_component.yml and source assets versioned.

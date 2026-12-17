@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "steps": [
+    {"action":"wait_visible","name":"dashboard","visible":true},
+    {"action":"tap","x":145,"y":338},
+    {"action":"wait_visible","name":"controls","visible":true},
+    {"action":"wait_visible","name":"sleep","visible":true,"max_frames":1200},
+    {"action":"expect_visible","name":"dashboard","visible":false},
+    {"action":"expect_visible","name":"strip","visible":false},
+    {"action":"expect_visible","name":"gate","visible":false},
+    {"action":"wait","frames":15},
+    {"action":"screenshot","file":"asleep.png"},
+    {"action":"tap","x":240,"y":381,"callbacks":["wake"]},
+    {"action":"wait_visible","name":"gate","visible":true},
+    {"action":"expect_visible","name":"dashboard","visible":false},
+    {"action":"expect_visible","name":"editor","visible":false},
+    {"action":"expect_visible","name":"sleep","visible":false},
+    {"action":"screenshot","file":"awake.png"},
+    {"action":"tap","name":"open"},
+    {"action":"wait_visible","name":"editor","visible":true}
+  ]
+}
