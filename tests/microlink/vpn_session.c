@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "vpn_session.h"
+#include "vpn_clock.h"
+#include "vpn_route.h"
 #include <limits.h>
 
 // Admission: 0 = unlocked/no grant, ticket = admitted, UINT_MAX = locked.
@@ -17,7 +19,7 @@ void vpn_invalidate(vpn_session_t *s, unsigned ticket)
 bool vpn_allowed(const vpn_session_t *s, unsigned ticket)
 {
     return ticket && ticket != UINT_MAX && atomic_load(&s->admission) == ticket &&
-           atomic_load(&s->eligible) == ticket;
+           atomic_load(&s->eligible) == ticket && vpn_clock_ready();
 }
 
 bool vpn_unlock(vpn_session_t *s, app_vault_t *vault, uint64_t epoch, const vpn_driver_t *driver)
@@ -35,6 +37,11 @@ static bool unlocked(const vpn_session_t *s, uint64_t epoch)
     return s->vault && s->epoch == epoch && atomic_load(&s->admission) != UINT_MAX;
 }
 
+bool vpn_confirm_time(vpn_session_t *s, uint64_t epoch, int64_t utc)
+{
+    return unlocked(s, epoch) && !s->client && !s->uncertain && vpn_clock_set(utc);
+}
+
 static void erase(vpn_keys_t *keys)
 {
     volatile uint8_t *p = (volatile uint8_t *)keys;
@@ -49,6 +56,7 @@ static vpn_status_t finish(vpn_session_t *s, bool retain)
     bool authorized = s->authorized;
     s->authorized = false;
     s->draining = true;
+    vpn_route_stop(s);
     if (!s->driver->stop(s->client)) return VPN_DRAINING;
 
     // Producers have now exited. A terminal event signalled during stop
@@ -71,6 +79,7 @@ vpn_status_t vpn_begin(vpn_session_t *s, uint64_t epoch, vpn_action_t action, un
 {
     if (!unlocked(s, epoch) || s->client || s->uncertain || !ticket || s->generation == UINT_MAX - 1 ||
         (action != VPN_ENROLL && action != VPN_RESUME)) return VPN_BLOCKED;
+    if (!vpn_clock_ready()) return VPN_TIME_REQUIRED;
     vpn_keys_t keys;
     app_vault_result_t rc = app_vault_vpn_take(s->vault, action == VPN_ENROLL, &keys);
     if (rc == APP_VAULT_MISSING) return VPN_MISSING;

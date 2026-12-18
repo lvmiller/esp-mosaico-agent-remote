@@ -47,6 +47,14 @@ void app_ssh_clear_keypair(app_ssh_keypair_t *pair);
 // The nonzero timeout covers the entire handshake and authentication, in milliseconds.
 app_ssh_client_t *app_ssh_start(const char *address, uint16_t port, const char *user,
                                 const uint8_t pin[32], const char *private_key, uint32_t timeout_ms);
+#ifdef AGENT_REMOTE_MICROLINK
+// Takes ownership only on success. No dialing, DNS or config processing.
+// The transport guard is independent of the optional dashboard write gate.
+app_ssh_client_t *app_ssh_start_fd(int fd, const char *address, uint16_t port, const char *user,
+                                   const uint8_t pin[32], const char *key, uint32_t timeout_ms,
+                                   bool (*guard)(void *), void *context);
+void app_ssh_abort(app_ssh_client_t *client);
+#endif
 app_ssh_result_t app_ssh_connect_step(app_ssh_client_t *client);
 // Optional lock gate checked immediately before new authentication and channel writes.
 void app_ssh_set_gate(app_ssh_client_t *client, bool (*permitted)(void));

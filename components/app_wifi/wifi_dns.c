@@ -10,6 +10,10 @@ typedef struct {
 
 bool wifi_peer_allowed(uint32_t station,uint32_t mask,uint32_t peer)
 {
+#ifdef AGENT_REMOTE_MICROLINK
+    // A Wi-Fi lease overlapping the overlay must never authorize a LAN dial.
+    if ((peer & 0xffc00000u) == 0x64400000u) return false;
+#endif
     uint32_t first=peer>>24, hosts=~mask;
     return mask && !(hosts&(hosts+1)) && first>0 && first!=127 && first<224 &&
            peer!=station && !((station^peer)&mask) && (peer&hosts) && (peer|mask)!=UINT32_MAX;

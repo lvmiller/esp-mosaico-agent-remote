@@ -4,6 +4,11 @@
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <libssh/libssh.h>
+#ifdef AGENT_REMOTE_MICROLINK
+#include <libssh/callbacks.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,6 +23,12 @@ struct app_ssh_client {
     uint64_t deadline;
     bool pinned;
     bool (*permitted)(void);
+#ifdef AGENT_REMOTE_MICROLINK
+    bool (*route)(void *);
+    void *route_context;
+    struct ssh_callbacks_struct callbacks;
+    int pending_fd;
+#endif
     app_ssh_result_t result;
 };
 
@@ -95,9 +106,46 @@ bool app_ssh_generate(app_ssh_keypair_t *pair)
     return ok;
 }
 
+#ifdef AGENT_REMOTE_MICROLINK
+// Pinned libssh calls this after installing the supplied descriptor, before
+// packet processing can close it. ssh_free then owns teardown, even on EOF.
+static void adopted(void *ctx, float progress)
+{
+    (void)progress;
+    app_ssh_client_t *client = ctx;
+    client->pending_fd = -1;
+}
+
+void app_ssh_abort(app_ssh_client_t *client)
+{
+    if (!client->session) return;
+    int fd = ssh_get_fd(client->session);
+    if (fd >= 0) shutdown(fd, SHUT_RDWR); // no protocol traffic while freeing channels
+    if (client->pending_fd >= 0 && fd != client->pending_fd) close(client->pending_fd);
+    client->pending_fd = -1;
+    ssh_free(client->session);
+    client->session = NULL;
+    SSH_KEY_FREE(client->identity);
+    client->result = APP_SSH_ERROR;
+}
+#endif
+
+static bool route_live(const app_ssh_client_t *client)
+{
+#ifdef AGENT_REMOTE_MICROLINK
+    return !client->route || client->route(client->route_context);
+#else
+    (void)client;
+    return true;
+#endif
+}
+
 void app_ssh_free(app_ssh_client_t *client)
 {
     if (client) {
+#ifdef AGENT_REMOTE_MICROLINK
+        if (client->route) app_ssh_abort(client);
+#endif
         SSH_KEY_FREE(client->identity);
         if (client->session) {
             ssh_free(client->session);
@@ -142,6 +190,30 @@ app_ssh_client_t *app_ssh_start(const char *address, uint16_t port, const char *
     return client;
 }
 
+#ifdef AGENT_REMOTE_MICROLINK
+app_ssh_client_t *app_ssh_start_fd(int fd, const char *address, uint16_t port, const char *user,
+                                   const uint8_t pin[32], const char *key, uint32_t timeout_ms,
+                                   bool (*guard)(void *), void *context)
+{
+    // This libssh release stores only the low 16 bits of SSH_OPTIONS_FD.
+    if (fd < 0 || fd > UINT16_MAX || !guard || !guard(context)) return NULL;
+    app_ssh_client_t *client = app_ssh_start(address, port, user, pin, key, timeout_ms);
+    if (!client) return NULL;
+    ssh_callbacks_init(&client->callbacks);
+    client->callbacks.userdata = client;
+    client->callbacks.connect_status_function = adopted;
+    if (ssh_set_callbacks(client->session, &client->callbacks) != SSH_OK ||
+        ssh_options_set(client->session, SSH_OPTIONS_FD, &fd) != SSH_OK) {
+        app_ssh_free(client);
+        return NULL;
+    }
+    client->pending_fd = fd;
+    client->route = guard;
+    client->route_context = context;
+    return client;
+}
+#endif
+
 static app_ssh_result_t verify_server(app_ssh_client_t *client)
 {
     ssh_key server = NULL;
@@ -165,7 +237,7 @@ void app_ssh_set_gate(app_ssh_client_t *client, bool (*permitted)(void))
 
 static bool permitted(const app_ssh_client_t *client)
 {
-    return !client->permitted || client->permitted();
+    return route_live(client) && (!client->permitted || client->permitted());
 }
 
 static app_ssh_result_t advance_login(app_ssh_client_t *client)
@@ -176,6 +248,7 @@ static app_ssh_result_t advance_login(app_ssh_client_t *client)
     if (!client->pinned) {
         if (!permitted(client)) return APP_SSH_DENIED;
         int rc = ssh_connect(client->session);
+        if (!route_live(client)) return APP_SSH_DENIED;
         if (rc == SSH_ERROR) {
             return APP_SSH_ERROR;
         }
@@ -189,7 +262,9 @@ static app_ssh_result_t advance_login(app_ssh_client_t *client)
         return rc == SSH_AGAIN ? APP_SSH_AGAIN : verify_server(client);
     }
     if (!permitted(client)) return APP_SSH_DENIED;
-    switch (ssh_userauth_publickey(client->session, NULL, client->identity)) {
+    int auth = ssh_userauth_publickey(client->session, NULL, client->identity);
+    if (!route_live(client)) return APP_SSH_DENIED;
+    switch (auth) {
     case SSH_AUTH_AGAIN:
         return APP_SSH_AGAIN;
     case SSH_AUTH_SUCCESS:
@@ -204,6 +279,12 @@ static app_ssh_result_t advance_login(app_ssh_client_t *client)
 
 static void discard_session(app_ssh_client_t *client)
 {
+#ifdef AGENT_REMOTE_MICROLINK
+    if (client->route) {
+        app_ssh_abort(client);
+        return;
+    }
+#endif
     // ssh_free owns every channel. Stream handles must no longer touch them.
     ssh_free(client->session);
     client->session = NULL;
@@ -215,7 +296,7 @@ static bool live(app_ssh_client_t *client)
     if (client->result != APP_SSH_READY) {
         return false;
     }
-    if (!ssh_is_connected(client->session) ||
+    if (!route_live(client) || !ssh_is_connected(client->session) ||
             (ssh_get_status(client->session) & (SSH_CLOSED | SSH_CLOSED_ERROR))) {
         discard_session(client);
         return false;
@@ -233,6 +314,14 @@ app_ssh_result_t app_ssh_connect_step(app_ssh_client_t *client)
         if (client->result != APP_SSH_AGAIN) {
             SSH_KEY_FREE(client->identity);
             if (client->result != APP_SSH_READY) {
+#ifdef AGENT_REMOTE_MICROLINK
+                if (client->route) {
+                    app_ssh_result_t failure = client->result;
+                    app_ssh_abort(client);
+                    client->result = failure;
+                    return failure;
+                }
+#endif
                 ssh_disconnect(client->session);
             }
         }
@@ -371,17 +460,20 @@ static app_ssh_result_t advance_stream(app_ssh_stream_t *stream, const void *inp
     bool defer_write = false;
     // Drain both windows on each turn, even while the peer is not reading stdin.
     for (int err = 0; err <= 1; ++err) {
+        if (!route_live(stream->client)) return APP_SSH_DENIED;
         int n = ssh_channel_read_nonblocking(channel, stream->buffer, IO_CHUNK, err);
         if (n == SSH_ERROR) {
             return APP_SSH_ERROR;
         }
         if (n > 0) {
+            if (!route_live(stream->client)) return APP_SSH_DENIED;
             stream->receive(stream->context, err != 0, stream->buffer, (size_t)n);
             if (!err && stream->prioritize_reads) defer_write = true;
             wipe(stream->buffer, (size_t)n);
             stream->deadline = now + stream->timeout_ms;
         }
     }
+    if (!route_live(stream->client)) return APP_SSH_DENIED;
     if (ssh_channel_is_closed(channel)) {
         return !size && ssh_channel_is_eof(channel) ? APP_SSH_EOF : APP_SSH_ERROR;
     }
@@ -405,6 +497,7 @@ static app_ssh_result_t advance_stream(app_ssh_stream_t *stream, const void *inp
         }
     }
     if (finish && *written == size && !stream->stdin_closed) {
+        if (!route_live(stream->client)) return APP_SSH_DENIED;
         int rc = ssh_channel_send_eof(channel);
         if (rc == SSH_ERROR) {
             return APP_SSH_ERROR;
@@ -415,6 +508,7 @@ static app_ssh_result_t advance_stream(app_ssh_stream_t *stream, const void *inp
     // still be due after the peer has finished sending.
     if (ssh_channel_is_eof(channel)) {
         if (stream->stdin_closed) {
+            if (!route_live(stream->client)) return APP_SSH_DENIED;
             int rc = ssh_blocking_flush(stream->client->session, 0);
             if (rc != SSH_AGAIN) {
                 return rc == SSH_OK ? APP_SSH_EOF : APP_SSH_ERROR;

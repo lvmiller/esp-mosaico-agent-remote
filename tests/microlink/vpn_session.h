@@ -10,14 +10,17 @@ typedef struct {
     // for another stop attempt. Never destroy until all workers have exited.
     bool (*stop)(void *client);
     void (*destroy)(void *client, vpn_keys_t *save);
+    const struct vpn_network *network;
 } vpn_driver_t;
 
 typedef enum { VPN_ENROLL, VPN_RESUME } vpn_action_t;
 typedef enum { VPN_APPROVE, VPN_REJECT, VPN_REMOTE_REVOKED } vpn_event_t;
 typedef enum {
     VPN_CLOSED, VPN_PENDING, VPN_AUTHORIZED, VPN_DENIED, VPN_REVOKED, VPN_FORGOTTEN,
-    VPN_DRAINING, VPN_STORAGE, VPN_BLOCKED, VPN_MISSING, VPN_EXISTS, VPN_FAILED
+    VPN_DRAINING, VPN_STORAGE, VPN_BLOCKED, VPN_MISSING, VPN_EXISTS, VPN_FAILED, VPN_TIME_REQUIRED
 } vpn_status_t;
+
+typedef struct vpn_route vpn_route_t;
 
 // Zero-initialize once. Only vpn_block, vpn_invalidate and vpn_allowed may
 // cross tasks; all client and vault operations belong to the sole owner.
@@ -27,11 +30,14 @@ typedef struct {
     uint64_t epoch;
     app_vault_t *vault;
     const vpn_driver_t *driver;
+    vpn_route_t *route;
     void *client;
     bool authorized, draining, uncertain;
 } vpn_session_t;
 
 bool vpn_unlock(vpn_session_t *s, app_vault_t *vault, uint64_t epoch, const vpn_driver_t *driver);
+// Explicit local confirmation against a trusted UTC reference, not an RTC hint.
+bool vpn_confirm_time(vpn_session_t *s, uint64_t epoch, int64_t utc);
 // Explicit user action only. Deliver authenticated control results on the owner
 // queue with the original ticket. Never infer authorization from CONNECTED.
 vpn_status_t vpn_begin(vpn_session_t *s, uint64_t epoch, vpn_action_t action, unsigned *ticket);

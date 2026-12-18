@@ -53,6 +53,9 @@ _Static_assert(sizeof(record_t) == 752 && sizeof(snapshot_t) == 6125, "vault v1 
 struct app_vault {
     app_vault_store_t store;
     psa_key_id_t key;
+#ifdef AGENT_REMOTE_MICROLINK
+    uint64_t version[APP_VAULT_CAPACITY];
+#endif
 };
 
 static void wipe(void *data, size_t size)
@@ -94,6 +97,11 @@ static app_vault_result_t decrypt_result(psa_status_t status, size_t actual, siz
 }
 
 #ifdef AGENT_REMOTE_MICROLINK
+uint64_t app_vault_slot_version(const app_vault_t *vault, unsigned slot)
+{
+    return vault->version[slot];
+}
+
 // Separate AEAD domain under the random data key, not the passphrase key.
 // A v1 SSH snapshot can neither supply nor overwrite this fixed-size record.
 static const uint8_t vpn_domain[] = {'A', 'R', 'V', '-', 'V', 'P', 'N', 1};
@@ -411,6 +419,9 @@ app_vault_result_t app_vault_put(app_vault_t *v, unsigned slot, const app_vault_
     row->host = *host;
     row->host.port = htons(host->port);
     memcpy(row->private_key, private_key, strlen(private_key) + 1);
+#ifdef AGENT_REMOTE_MICROLINK
+    ++v->version[slot];
+#endif
     rc = commit(v, w);
     release(w);
     return rc;
@@ -425,6 +436,9 @@ app_vault_result_t app_vault_forget(app_vault_t *v, unsigned slot)
     if (!w->rows[slot].private_key[0]) rc = APP_VAULT_MISSING;
     else {
         wipe(&w->rows[slot], sizeof(record_t));
+#ifdef AGENT_REMOTE_MICROLINK
+        ++v->version[slot];
+#endif
         rc = commit(v, w);
     }
     release(w);

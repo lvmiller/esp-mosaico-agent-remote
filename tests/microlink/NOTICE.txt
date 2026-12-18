@@ -19,7 +19,16 @@ ESP Mosaico changes to the MicroLink 2.3.0 source:
     derive public keys on init and securely erase the released context.
   - CMakeLists.txt and src/ml_peer_nvs.c: exclude persistent peer storage.
   - src/ml_wg_mgr.c: remove peer persistence and bound the peer hostname
-    copy with explicit NUL termination.
+    copy with explicit NUL termination; reserve a checked lwIP interface
+    index and omit STUN endpoint handling. Together with
+    include/microlink_internal.h, report handshake request outcomes and
+    invalidate peer readiness before removal.
+  - src/ml_coord.c, src/ml_coord_tls.c and src/ml_derp.c: require trusted
+    time, remove external discovery and omit router and OTA integration.
+  - src/microlink.c, src/ml_net_io.c and src/ml_zerocopy.c: omit STUN
+    handling, the optional management service and router startup.
+  - CMakeLists.txt: compile the clock and netif adapters instead of the
+    upstream TCP, STUN, OTA, HTTP configuration and NAT66 modules.
 
 src/ml_zerocopy.c was contributed by dj-oyu (https://github.com/dj-oyu/microlink)
 and adapted upstream for the MicroLink V2 task architecture.

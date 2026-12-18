@@ -83,6 +83,10 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release -DPython3_EXECUTABLE="$(command -v python)"
           cmake --build build-host --parallel 4
           ctest --test-dir build-host --output-on-failure --no-tests=error
+          cmake -S tests/microlink/tls -B build-ml-dates -GNinja -DCMAKE_C_COMPILER=clang \
+            -DPython3_EXECUTABLE="$(command -v python)"
+          cmake --build build-ml-dates --parallel 4
+          ctest --test-dir build-ml-dates --output-on-failure --no-tests=error
       - name: Verify pinned MicroLink sources and run sanitizer tests
         run: |
           python tools/microlink.py --fetch

@@ -38,6 +38,9 @@ static void local_peers(void)
     assert(!wifi_peer_allowed(station,0,0xc0a802c2));
     assert(!wifi_peer_allowed(0x7f000002,mask,0x7f000001)); // Loopback
     assert(!wifi_peer_allowed(0xe0000001,mask,0xe00000fb)); // Multicast
+#ifdef AGENT_REMOTE_MICROLINK
+    assert(!wifi_peer_allowed(0x64400101,mask,0x64400102)); // overlapping CGNAT Wi-Fi
+#endif
 }
 
 int main(void)

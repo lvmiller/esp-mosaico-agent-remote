@@ -22,7 +22,7 @@ def require(condition, message):
         raise SystemExit(message)
 
 
-def verify_vpn_storage(build):
+def verify_vpn_components(build):
     # WireGuard's TAI64N replay floor must survive reboot. Pin the exact
     # reviewed provider AND its imports, not a blanket NVS exception.
     platform = build / "stage-a/components/microlink/components/wireguard_lwip/src/wireguard-platform-esp32.c"
@@ -35,6 +35,15 @@ def verify_vpn_storage(build):
     for name in ("microlink", "microlink_port"):
         archive = build / "esp-idf" / name / f"lib{name}.a"
         imports = subprocess.check_output(["riscv32-esp-elf-nm", "-A", "-u", archive], text=True)
+        if name == "microlink":
+            for unit in ("ml_coord_tls", "ml_derp"):
+                calls = {line.split()[-1] for line in imports.splitlines() if f":{unit}.c.obj:" in line}
+                required = {"vpn_clock_ready", "mbedtls_ssl_set_hostname", "esp_crt_bundle_attach",
+                            "mbedtls_ssl_handshake", "mbedtls_ssl_conf_authmode", "mbedtls_ssl_get_verify_result"}
+                require(required <= calls, f"{unit}: missing TLS controls: {required - calls}")
+            members = set(subprocess.check_output(["riscv32-esp-elf-ar", "t", archive], text=True).splitlines())
+            excluded = {f"ml_{unit}.c.obj" for unit in ("tcp", "stun", "config_httpd", "ota", "nat66")}
+            require(not members & excluded, f"Unexpected MicroLink code: {members & excluded}")
         for line in imports.splitlines():
             if line and line.split()[-1].startswith(("nvs_", "ml_peer_nvs_")):
                 actual.add((name, line.rsplit(":", 2)[-2], line.split()[-1]))
@@ -72,22 +81,27 @@ def verify(build, profile, *, ram_test=False, nvs_test=False, net_test=False, mi
     symbols = {line.split()[-1] for line in nm.splitlines() if line.strip()}
     client = {name for name in symbols if name.startswith("microlink_")}
     lifecycle = {"vpn_begin", "vpn_result", "vpn_invalidate", "vpn_allowed", "vpn_unlock", "vpn_logout",
-                 "vpn_forget", "vpn_lock", "vpn_block", "vpn_device", "app_vault_vpn_take", "app_vault_vpn_save"}
+                 "vpn_forget", "vpn_lock", "vpn_block", "vpn_device", "app_vault_vpn_take", "app_vault_vpn_save",
+                 "vpn_clock_ready", "vpn_confirm_time", "vpn_route_begin", "vpn_route_step", "vpn_route_close",
+                 "vpn_netif_claim", "vpn_post_request", "app_vault_slot_version", "app_ssh_start_fd", "app_ssh_abort"}
     require((b"vpn_identity\0" in app) == microlink, f"{profile}: wrong VPN storage boundary")
     require(symbols & lifecycle == (lifecycle if microlink else set()), f"{profile}: wrong VPN lifecycle linkage")
     if microlink:
         api = {"microlink_" + entry for entry in (
-            "init", "start", "stop", "destroy", "get_auth_url", "is_connected", "resolve",
-            "tcp_connect", "tcp_send", "tcp_recv", "tcp_is_connected", "tcp_close")}
+            "init", "start", "stop", "destroy", "get_auth_url", "is_connected", "resolve")}
         require(profile == "development" and config["IDF_TARGET"] == "esp32s31" and api <= client,
                 f"Wrong MicroLink probe target or missing symbols: {api - client}")
         require("__wrap_microlink_start" not in symbols, "Offline MicroLink start interlock bypassed")
-        verify_vpn_storage(build)
+        verify_vpn_components(build)
+        require(not any(s.startswith(("microlink_tcp_", "ml_stun_")) for s in symbols)
+                and b"stun.l.google.com" not in app, "Unexpected MicroLink TCP or STUN path")
+        require(all(config.get("MBEDTLS_" + key) for key in ("HAVE_TIME", "HAVE_TIME_DATE", "CERTIFICATE_BUNDLE")),
+                "MicroLink requires certificate dates and a trusted CA bundle")
         require(not any(s.startswith("ml_peer_nvs_") for s in symbols), "Persistent MicroLink peers")
         require(all(config.get("ML_" + key) for key in (
             "CTRL_TLS", "CTRL_TLS_VERIFY_CERT", "DERP_VERIFY_CERT", "PACKET_FILTER_ENFORCE", "LOG_LEVEL_DEFAULT"))
             and not any(config.get("ML_" + key) for key in (
-                "ENABLE_CONFIG_HTTPD", "ENABLE_CELLULAR", "SUBNET_ROUTER", "OTA_ROLLBACK",
+                "ENABLE_CONFIG_HTTPD", "ENABLE_CELLULAR", "SUBNET_ROUTER", "ROUTER_IPV6", "ZERO_COPY_WG", "OTA_ROLLBACK",
                 "TAILSCALE_AUTH_KEY", "WIFI_PASSWORD", "WIFI_SSID", "PRIORITY_PEER_IP")), "Unsafe MicroLink settings")
     else:
         require(not client and not any(key.startswith("ML_") for key in config),

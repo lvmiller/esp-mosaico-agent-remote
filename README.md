@@ -21,7 +21,7 @@ production-grade credential holder or a remote-access gateway.
 | Live Herdr and Hermes | Isolated integration tests exercise the protocol and authorization paths described below. Live device connection was blocked because the S31 and computers had no shared on-link IPv4 network. | Real session discovery and control on S31 are not qualified. |
 | Model discovery | Profile discovery on capability refusal is read-only. One-shot **Ask a model** is disabled; no fallback route is used. | Provider calls and billing behavior still need device qualification. |
 | Other device behavior | The intended operation and test procedures below document the current build. | Dictation, battery behavior, lock behavior and service qualification still need device work. |
-| Recovery and networking | Retained Vibe Mode 0.5.0 provides a USB recovery path on the lab configuration described below. | No privileged deployment or shipped private-network transport. [MicroLink Stage B](#microlink-stage-b) is an offline vault and lifecycle probe, not a running VPN. |
+| Recovery and networking | Retained Vibe Mode 0.5.0 provides a USB recovery path on the lab configuration described below. | No privileged deployment or shipped private-network transport. [MicroLink Stage C](#microlink-stage-c) tests trust and routing offline, not a running VPN. |
 
 ## Device operation
 
@@ -173,11 +173,11 @@ and contains `agent_remote-system-update.irisfw`. The bundle release and device
 app version end in `-production` or `-development`. Check this suffix, not the
 generic Iris capability list, before installing or connecting to a device.
 
-### MicroLink Stage B
+### MicroLink Stage C
 
 This is an **offline development probe**. Do not flash or distribute it.
 No login button, actual enrollment, automatic reconnect, tunnel, listener or
-routing change is enabled. The Stage A client symbols stay linked for compatibility;
+routing change is enabled. The client is linked without upstream's unbound TCP API;
 a call from the application to `microlink_start` fails to link. Ordinary development
 and production builds need no MicroLink files and do not read or write the VPN record.
 
@@ -209,12 +209,63 @@ device from the tailnet admin console.
   for a successful stop. Host tests drive authorization and delayed shutdown
   events; they do not prove service-side behavior or hardware shutdown timing.
 
-Use a fresh build directory after Stage A. Use the pinned ESP-IDF workspace above with its Python
+**Clock and certificates.** On each boot the unlocked operator must confirm UTC
+against a trusted phone or computer with the VPN stopped. That input screen is
+planned for Stage D. The [clock gate](tests/microlink/vpn_clock.c) sets and
+checks system time (2025–2099), not a timezone, RTC guess or unauthenticated
+NTP response. Trust lasts less than 24 hours. A backward uptime jump, wall-clock
+error over two seconds relative to uptime, or expiry requires stopping and
+reconfirming. This cannot detect an incorrect reference supplied by the operator.
+Both control and DERP require certificate dates, chain and hostname verification.
+A certificate error is not a reason to change the clock or skip verification.
+
+**Private SSH.** One [route](tests/microlink/vpn_route.c) at a time must match a
+current authorization ticket, saved slot, numeric tailnet IPv4, TCP port and
+SHA-256 host pin. No MagicDNS, subnet routes, exit nodes or LAN fallback.
+The client waits for that WireGuard peer, binds the socket to the owned interface
+and its address, then passes the connected descriptor to ordinary pinned SSH.
+The attempt has a ten-second deadline. Observed route loss, lock or revocation
+blocks further work; an operation already in progress can finish. There is no
+automatic retry. The probe also rejects `100.64.0.0/10` via the Wi-Fi path,
+including on overlapping networks. Ordinary builds retain their LAN behavior.
+
+**Discovery and privacy.** No STUN servers are allowed. Upstream 2.3.0 can
+probe a DERP-map host or `derp9.tailscale.com` on UDP 3478, with
+`stun.l.google.com:19302` as fallback. DNS, IPv4/IPv6 probes, NAT checks and
+retries can disclose source addresses, ports, timing and transaction identifiers.
+The probe omits STUN instead of trusting a setting. That may reduce direct
+connectivity and increase relay use. It does not make a future connection
+anonymous: coordination, local endpoint announcements, peer discovery and
+relay traffic still expose metadata. The optional HTTP configuration server,
+MicroLink OTA and NAT66 modules are excluded. Subnet and exit-node routing
+are disabled; the packet filter still uses the address-range helpers.
+
+**Least privilege.** The [example policy](tests/microlink/grants.example.json)
+is a complete synthetic test policy, **not a patch to paste into a live tailnet**.
+It permits one device to reach only two specific SSH endpoints. Use ordinary
+SSH public-key authentication, a restricted service account and only needed
+commands, without forwarding. Recheck device/IP ownership before use. The
+offline checker accepts only this narrow JSON format and rejects unexamined
+rules, ACLs, duplicate keys and overlapping access. It cannot verify a live
+tailnet. [Grants](https://tailscale.com/kb/1538/grants-syntax) are additive:
+review the **entire** policy and run [policy tests](https://tailscale.com/kb/1337/policy-syntax)
+for intended peers and denied ports and destinations before any live trial.
+Keep actual policy, addresses and credentials out of this public repository.
+
+```sh
+python3 tools/check_microlink_policy.py 100.64.1.1 100.64.1.2:22 100.64.1.3:2222 < tests/microlink/grants.example.json
+```
+
+Use a fresh build directory after Stage B. Use the pinned ESP-IDF workspace above with its Python
 environment (including PyYAML), `curl` and the regular managed dependency cache:
 
 ```sh
 python3 tools/microlink.py --fetch
 python3 tests/microlink/test_port.py
+# With the host dependencies below, including cryptography via AsyncSSH:
+cmake -S tests/microlink/tls -B build-ml-dates -GNinja -DPython3_EXECUTABLE="$(command -v python3)"
+cmake --build build-ml-dates
+ctest --test-dir build-ml-dates --output-on-failure
 idf.py -B build-microlink -DAGENT_REMOTE_PROFILE=development -DAGENT_REMOTE_MICROLINK=ON system-update-bundle
 python3 tests/verify_firmware_profiles.py build-production build-development --microlink build-microlink
 ```
@@ -609,7 +660,7 @@ With the pinned ESP-IDF active and libssh, CMake and AsyncSSH installed:
 ```sh
 cmake -S tests/host -B build-host -DCMAKE_BUILD_TYPE=Release
 cmake --build build-host
-ctest --test-dir build-host --output-on-failure -R '^(remote|public_capture|vault|microlink|transport|ram|persistence|network|network_config|wifi_dns|scan|pair_tool|pairing|herdr|herdr_ssh|gateway|gateway_stream|catalog|sessions|hermes_ssh|desk|desk_hosts|desk_herdr|desk_hermes|voice|transcribe|models|codex|codex_policy|desk_codex)$' --no-tests=error
+ctest --test-dir build-host --output-on-failure -R '^(remote|public_capture|vault|microlink|vpn_.*|transport|ram|persistence|network|network_config|wifi_dns|scan|pair_tool|pairing|herdr|herdr_ssh|gateway|gateway_stream|catalog|sessions|hermes_ssh|desk|desk_hosts|desk_herdr|desk_hermes|voice|transcribe|models|codex|codex_policy|desk_codex)$' --no-tests=error
 ```
 
 ## Source map
@@ -706,12 +757,11 @@ device- or service-qualified. A phone may not share its VPN with hotspot clients
 
 1. **Port and provenance:** Stage A established the repeatable development-only
    link probe. Resolve the redistribution hold before release.
-2. **Vault and lock:** [Stage B](#microlink-stage-b) exercises identity lifetime,
+2. **Vault and lock:** Stage B exercises identity lifetime,
    teardown and explicit resume offline. Confirm these on hardware before use.
-3. **Tunnel-bound SSH, TLS clock and least privilege:** Bind the private
-   transport to the intended tunnel without an unintended fallback. Establish
-   a trustworthy time basis for TLS validation and restrict enrolled accounts
-   and service permissions.
+3. **Tunnel-bound SSH, TLS clock and least privilege:** [Stage C](#microlink-stage-c)
+   exercises these controls offline. Actual routing, certificate handling on the
+   board and effective live grants remain unqualified.
 4. **Private QR UI:** Review enrollment fields and consent, and keep QR
    frames and sensitive enrollment data out of capture, logs and shared storage.
 5. **Resources and direct/relay:** Measure memory, latency and power on

@@ -42,7 +42,11 @@ static void destroy_client(void *client, vpn_keys_t *save)
     memset(&radio, 0, sizeof radio);
 }
 
-static const vpn_driver_t driver = {open_client, stop_client, destroy_client};
+static const vpn_driver_t driver = {open_client, stop_client, destroy_client, NULL};
+static int64_t utc;
+int64_t vpn_uptime_ms(void) { return 0; }
+int64_t vpn_wall_utc(void) { return utc; }
+bool vpn_set_wall(int64_t value) { utc = value; return true; }
 
 static void unlock(bool create)
 {
@@ -65,6 +69,7 @@ static void begin(vpn_action_t action)
 {
     unsigned previous = ticket;
     assert(vpn_begin(&session, epoch, action, &ticket) == VPN_PENDING);
+    assert(!vpn_confirm_time(&session, epoch, 1800000000));
     assert(ticket && ticket != previous && !vpn_allowed(&session, ticket));
     assert(vpn_result(&session, previous, VPN_APPROVE) == VPN_BLOCKED);
     assert(!vpn_allowed(&session, previous));
@@ -93,7 +98,11 @@ static void ciphertext_only(const vpn_keys_t *keys)
 
 static void clean_and_interrupted_sessions(void)
 {
+    assert(!vpn_confirm_time(&session, epoch, 1800000000));
     unlock(true);
+    assert(vpn_begin(&session, epoch, VPN_ENROLL, &ticket) == VPN_TIME_REQUIRED);
+    assert(!vpn_confirm_time(&session, epoch - 1, 1800000000));
+    assert(vpn_confirm_time(&session, epoch, 1800000000));
     app_vault_host_t host = {.address="127.0.0.1", .user="test", .port=2222,
                              .public_key="ssh-ed25519 synthetic", .pin={1}};
     assert(app_vault_put(vault, 7, &host, "synthetic SSH identity") == APP_VAULT_OK);

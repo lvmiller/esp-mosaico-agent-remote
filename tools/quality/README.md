@@ -5,7 +5,7 @@
 [CI](../../.github/workflows/ci.yml) runs on branch pushes, pull requests to
 `main` and manual requests. Read-only Ubuntu jobs run the project checks,
 portable host tests, MicroLink source and sanitizer checks, and ESP32-S31
-builds for production, development and the Stage B offline probe. The verifier
+builds for production, development and the Stage C offline probe. The verifier
 compares packaged images, recovery policy and UI resources. The runners do
 not have a board or Herdr Core; physical tests and `hc`-dependent cases
 remain local. CI does not flash hardware, upload firmware or publish releases.
