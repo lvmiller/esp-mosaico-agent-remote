@@ -26,6 +26,9 @@
 #include "app_wifi.h"
 #include "desk.h"
 #include "desk_scan.h"
+#ifdef AGENT_REMOTE_MICROLINK_LIVE
+#include "vpn_control.h"
+#endif
 #if CONFIG_ESP_WIFI_NVS_ENABLED || CONFIG_ESP_PHY_CALIBRATION_AND_DATA_STORAGE || CONFIG_LWIP_DHCP_RESTORE_LAST_IP
 #error Reconfigure in a fresh build directory with RAM-only Wi-Fi settings
 #endif
@@ -69,6 +72,10 @@ static remote_button_t take_button(void) { return atomic_exchange(&button, INPUT
 static void press(void *handle, void *ctx)
 {
     (void)handle;
+#ifdef AGENT_REMOTE_MICROLINK_LIVE
+    // Both physical actions leave login. Do not defer the veto to a UI tick.
+    vpn_control_cancel();
+#endif
     atomic_store(&button, (int)(intptr_t)ctx);
 }
 
@@ -111,12 +118,28 @@ extern const vpn_driver_t vpn_device;
 static vpn_session_t vpn;
 static atomic_int vpn_shutdown;
 #endif
+#ifdef AGENT_REMOTE_MICROLINK_LIVE
+static bool attached;
+static unsigned radio_users;
+#endif
 
 static bool start_wifi(void)
 {
+#ifdef AGENT_REMOTE_MICROLINK_LIVE
+    // The worker owns two independent leases: one shared by the LAN desk
+    // and one held until the last VPN task has stopped.
+    if (radio_users) {
+        ++radio_users;
+        return true;
+    }
+    if (atomic_load(&shutdown_failed)) return false;
+#endif
     app_config_wifi_t wifi;
     bool ok = app_config_load_wifi(&wifi) == ESP_OK && app_wifi_start(wifi.ssid, wifi.password) == ESP_OK;
     remote_clear(&wifi, sizeof(wifi));
+#ifdef AGENT_REMOTE_MICROLINK_LIVE
+    if (ok) ++radio_users;
+#endif
     return ok;
 }
 
@@ -134,10 +157,36 @@ static desk_net_t resolve(const char *name, uint32_t *ticket, char peer[16])
 
 static bool stop_wifi(void)
 {
+#ifdef AGENT_REMOTE_MICROLINK_LIVE
+    if (radio_users && --radio_users) return true;
+#endif
     bool ok = app_wifi_stop() == ESP_OK;
     atomic_store(&shutdown_failed, !ok);
     return ok;
 }
+
+#ifdef AGENT_REMOTE_MICROLINK_LIVE
+static bool acquire_radio(void)
+{
+    if (start_wifi()) return true;
+    stop_wifi();
+    return false;
+}
+
+static void release_radio(void) { stop_wifi(); }
+static desk_net_t ready_radio(void)
+{
+    esp_err_t rc = app_wifi_ready();
+    return rc == ESP_OK ? DESK_LOCAL : rc == ESP_ERR_TIMEOUT ? DESK_WAIT : DESK_DENIED;
+}
+
+static void detach_vpn(const char *reason)
+{
+    if (desk) desk_drop_vpn(desk, reason);
+}
+
+static const vpn_io_t vpn_io = {acquire_radio, release_radio, ready_radio, app_wifi_generation, detach_vpn};
+#endif
 
 static const char *shutdown_fault(void)
 {
@@ -178,6 +227,12 @@ static remote_auth_t unlock(void)
 #ifdef AGENT_REMOTE_MICROLINK
     // Unlock attaches the owner only. No key access, login or resume here.
     if (desk && !vpn_unlock(&vpn, vault, mail.epoch + 1, &vpn_device)) return AUTH_ERROR;
+#ifdef AGENT_REMOTE_MICROLINK_LIVE
+    if (desk) {
+        desk_set_vpn(desk, vpn_control_attach(&vpn, &vpn_io));
+        attached = true;
+    }
+#endif
 #endif
     return desk ? AUTH_OK : AUTH_ERROR;
 }
@@ -217,7 +272,12 @@ static void pump(void)
     int mode = atomic_load(&state);
     if (mode == HARD_LOCK || mode == IDLE_LOCK) {
 #ifdef AGENT_REMOTE_MICROLINK
+#ifdef AGENT_REMOTE_MICROLINK_LIVE
+        vpn_status_t status = attached ? vpn_control_lock() : vpn_lock(&vpn);
+        if (status != VPN_DRAINING) attached = false;
+#else
         vpn_status_t status = vpn_lock(&vpn);
+#endif
         atomic_store(&vpn_shutdown, status);
 #endif
         if (desk && mode == IDLE_LOCK) desk_idle(desk);
@@ -248,6 +308,10 @@ static void pump(void)
     } else if (mode == ACTIVE) {
         bool consume = atomic_load(&has_input);
         if (atomic_load(&state) != ACTIVE) return;
+#ifdef AGENT_REMOTE_MICROLINK_LIVE
+        vpn_control_poll();
+        if (atomic_load(&state) != ACTIVE) return;
+#endif
         desk_step(desk, time_ms(), consume ? &command : NULL);
         if (consume) {
             remote_clear(&command, sizeof(command));
@@ -379,6 +443,11 @@ const app_remote_port_t *platform_device_start(void)
 #if !DIAGNOSTIC_IMAGE
         .panel = panel, .post = post, .counts = counts, .shutdown_fault = shutdown_fault,
         .mic_signal = mic_signal, .take_preview = app_scan_take_preview,
+#ifdef AGENT_REMOTE_MICROLINK_LIVE
+        .login_code = vpn_control_code,
+        .login_presented = vpn_control_presented,
+        .login_arm = vpn_control_arm, .login_cancel = vpn_control_cancel,
+#endif
 #endif
         .blank = blank, .display_power = display_power, .alert = alert};
 #ifdef AGENT_REMOTE_USB_SCREENSHOTS

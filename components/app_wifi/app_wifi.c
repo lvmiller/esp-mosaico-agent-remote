@@ -144,6 +144,14 @@ static esp_err_t lease_read(lease_t *lease)
     return lease->generation==app_wifi_generation() ? ESP_OK : ESP_ERR_TIMEOUT;
 }
 
+#ifdef AGENT_REMOTE_MICROLINK_LIVE
+esp_err_t app_wifi_ready(void)
+{
+    lease_t lease;
+    return lease_read(&lease);
+}
+#endif
+
 static bool same_lease(const lease_t *a,const lease_t *b)
 {
     return a->generation==b->generation && a->ip.ip.addr==b->ip.ip.addr &&

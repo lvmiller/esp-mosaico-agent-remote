@@ -156,6 +156,42 @@ add_library(desk STATIC "${PROTOCOL_DIR}/desk.c" "${PROTOCOL_DIR}/desk_links.c" 
 target_link_libraries(desk PUBLIC herdr hermes codex vault)
 set(SCAN_DIR "${CMAKE_CURRENT_LIST_DIR}/../../components/app_scan")
 target_include_directories(desk PUBLIC "${VOICE_DIR}/include" "${SCAN_DIR}/include")
+
+# Keep the ordinary desk and offline route tests compiled without the live gate.
+get_target_property(desk_sources desk SOURCES)
+add_library(desk_vpn STATIC ${desk_sources} "${PROTOCOL_DIR}/desk_vpn.c")
+target_link_libraries(desk_vpn PUBLIC herdr hermes codex vault)
+target_include_directories(desk_vpn PUBLIC "${VOICE_DIR}/include" "${SCAN_DIR}/include")
+target_compile_definitions(desk_vpn PUBLIC AGENT_REMOTE_MICROLINK_LIVE=1)
+target_compile_options(desk_vpn PRIVATE -Wall -Wextra -Werror)
+add_executable(test_desk_vpn test_desk_vpn.c)
+target_include_directories(test_desk_vpn PRIVATE "${PROTOCOL_DIR}" "${CMAKE_CURRENT_LIST_DIR}")
+target_link_libraries(test_desk_vpn PRIVATE desk_vpn)
+
+add_executable(test_vpn_control test_vpn_control.c ../../main/vpn_control.c
+    ../microlink/vpn_route.c "${PROTOCOL_DIR}/remote.c")
+target_include_directories(test_vpn_control PRIVATE ../../main "${PROTOCOL_DIR}/include"
+    "${VOICE_DIR}/include" "${SCAN_DIR}/include")
+target_compile_definitions(test_vpn_control PRIVATE AGENT_REMOTE_MICROLINK_LIVE=1)
+target_link_libraries(test_vpn_control PRIVATE vpn)
+foreach(name desk_vpn vpn_control)
+    target_compile_options(test_${name} PRIVATE -Wall -Wextra -Werror -UNDEBUG)
+    add_test(NAME ${name} COMMAND test_${name})
+endforeach()
+
+# Use only the same pinned parser staged for the firmware.
+if(VPN_CJSON_DIR)
+    add_executable(test_vpn_live test_vpn_live.c ../microlink/vpn_live.c "${VPN_CJSON_DIR}/cJSON.c")
+    target_include_directories(test_vpn_live PRIVATE "${VPN_CJSON_DIR}")
+    if(APPLE)
+        set_source_files_properties("${VPN_CJSON_DIR}/cJSON.c" PROPERTIES COMPILE_OPTIONS -Wno-deprecated-declarations)
+    endif()
+    target_compile_definitions(test_vpn_live PRIVATE AGENT_REMOTE_MICROLINK_LIVE=1)
+    target_link_libraries(test_vpn_live PRIVATE vpn)
+    target_compile_options(test_vpn_live PRIVATE -Wall -Wextra -Werror -UNDEBUG)
+    add_test(NAME vpn_live COMMAND test_vpn_live)
+endif()
+
 add_executable(test_scan test_scan.c)
 target_include_directories(test_scan PRIVATE "${SCAN_DIR}" "${SCAN_DIR}/include")
 target_compile_options(test_scan PRIVATE -Wall -Wextra -Werror -UNDEBUG)

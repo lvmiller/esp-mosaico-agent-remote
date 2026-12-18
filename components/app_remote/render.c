@@ -142,7 +142,7 @@ static void live_frame(dashboard_t *d, frame_t *f)
     const panel_t *p = &d->panel;
     navigation_t *n = &d->nav;
     f->heading = p->token ? p->heading : "Opening...";
-    if (p->kind == PANEL_QR) return;
+    if (p->kind == PANEL_QR || p->kind == PANEL_LOGIN_QR) return;
     if (p->kind == PANEL_LIST && *p->rows[0].title) {
         f->list = true;
         n->pages = p->pages;
@@ -248,12 +248,19 @@ esp_gsp_err_t dashboard_render(dashboard_t *d)
     if (preview != ESP_GSP_OK) return preview;
     bool dashboard = awake && s->lock == REMOTE_OPEN && !editor;
     bool qr = dashboard && d->panel.kind == PANEL_QR;
+    bool transfer = s->lock != REMOTE_OPEN;
+#ifdef AGENT_REMOTE_MICROLINK_LIVE
+    qr |= dashboard && login_visible(d);
+    // Cover both presentation and removal. The simulator has no physical panel.
+    transfer |= d->panel.kind == PANEL_LOGIN_QR || d->qr_token != 0;
+#endif
     if (!dashboard || d->panel.kind != PANEL_SCAN || d->posted) {
         esp_gsp_err_t stop = viewfinder_stop(d);
         if (stop != ESP_GSP_OK) return stop;
     }
-    esp_gsp_err_t code = public_qr(d, qr);
+    esp_gsp_err_t code = dashboard_qr(d, qr);
     if (code != ESP_GSP_OK) return code;
+    qr = d->qr_token != 0;
     bool gate = awake && !editor && !dashboard;
     bool controls = dashboard && n->view != BROWSE;
     n->pages = 1;
@@ -299,7 +306,7 @@ esp_gsp_err_t dashboard_render(dashboard_t *d)
         V(STRIP, awake), V(DASHBOARD, dashboard), V(GATE, gate), V(EDITOR, editor), V(SLEEP, !awake)
     };
     const esp_gsp_update_options_t options = {
-        .complete_at = d->port->blank && s->lock != REMOTE_OPEN ? ESP_GSP_UPDATE_TRANSFERRED : ESP_GSP_UPDATE_RENDERED,
+        .complete_at = d->port->blank && transfer ? ESP_GSP_UPDATE_TRANSFERRED : ESP_GSP_UPDATE_RENDERED,
         .timeout_ms = 2000
     };
     esp_gsp_err_t rc = esp_gsp_update_submit(d->ui, commands, sizeof(commands) / sizeof(*commands), &options, &d->receipt);

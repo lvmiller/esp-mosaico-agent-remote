@@ -50,7 +50,7 @@ def verify_vpn_components(build):
     require(actual == expected, f"Unexpected MicroLink storage imports: {sorted(actual ^ expected)}")
 
 
-def verify(build, profile, *, ram_test=False, nvs_test=False, net_test=False, microlink=False):
+def verify(build, profile, *, ram_test=False, nvs_test=False, net_test=False, microlink=False, ml_live=False):
     config = json.loads((build / "config/sdkconfig.json").read_text())
     for setting in ("TRANSPORT_USB", "DATA_LINK", "SYSTEM_INVENTORY", "OTA_DEFAULT_VIA_RECOVERY"):
         require(config[f"ESP_IRIS_{setting}"], f"{profile}: missing {setting}")
@@ -72,6 +72,9 @@ def verify(build, profile, *, ram_test=False, nvs_test=False, net_test=False, mi
     require(("-nvs-" in image.version) == nvs_test, f"{profile}: wrong NVS test label")
     require(("-net-" in image.version) == net_test, f"{profile}: wrong network test label")
     require(("-ml-" in image.version) == microlink, f"{profile}: wrong MicroLink label")
+    if microlink:
+        label = "1.5.2-ml-live-development" if ml_live else "1.5.2-ml-development"
+        require(image.version == label, f"Expected {label}, got {image.version}")
     app = parts["APPLICATION"].data
     spaces = set(re.findall(rb"arvt_[0-9a-f]{10}\0", app))
     require(len(spaces) == int(nvs_test) and (b"remote_vault\0" in app) != nvs_test,
@@ -86,9 +89,16 @@ def verify(build, profile, *, ram_test=False, nvs_test=False, net_test=False, mi
                  "vpn_netif_claim", "vpn_post_request", "app_vault_slot_version", "app_ssh_start_fd", "app_ssh_abort"}
     require((b"vpn_identity\0" in app) == microlink, f"{profile}: wrong VPN storage boundary")
     require(symbols & lifecycle == (lifecycle if microlink else set()), f"{profile}: wrong VPN lifecycle linkage")
+    interactive = {"vpn_live_start", "vpn_live_read", "vpn_live_peer", "vpn_control_poll", "vpn_control_code",
+                   "vpn_control_attach", "vpn_control_lock", "desk_set_vpn", "desk_drop_vpn", "app_wifi_ready"}
+    unexpected = (symbols & interactive) ^ (interactive if ml_live else set())
+    require(not unexpected, f"{profile}: wrong enrollment boundary: {sorted(unexpected)}")
+    require(b"SIMULATED LOGIN" not in app and (not ml_live or b"Login URL: %s" not in app),
+            "Unsafe login diagnostics or simulator data")
     if microlink:
         api = {"microlink_" + entry for entry in (
-            "init", "start", "stop", "destroy", "get_auth_url", "is_connected", "resolve")}
+            "init", "start", "stop", "destroy", "is_connected", "resolve")}
+        require(("microlink_get_auth_url" in client) != ml_live, "Wrong login URL access boundary")
         require(profile == "development" and config["IDF_TARGET"] == "esp32s31" and api <= client,
                 f"Wrong MicroLink probe target or missing symbols: {api - client}")
         require("__wrap_microlink_start" not in symbols, "Offline MicroLink start interlock bypassed")
@@ -152,6 +162,7 @@ if __name__ == "__main__":
     parser.add_argument("--nvs-test", type=Path, help="Separately built persistent test image")
     parser.add_argument("--net-test", type=Path, help="Private two-peer development image")
     parser.add_argument("--microlink", type=Path, help="Offline MicroLink vault and lifecycle probe")
+    parser.add_argument("--microlink-live", type=Path, help="Opt-in interactive development build")
     args = parser.parse_args()
     production = verify(args.production, "production")
     development = verify(args.development, "development")
@@ -159,6 +170,9 @@ if __name__ == "__main__":
     if args.microlink:
         probe = verify(args.microlink, "development", microlink=True)
         require(probe == development, "MicroLink must not change the display resources")
+    if args.microlink_live:
+        interactive = verify(args.microlink_live, "development", microlink=True, ml_live=True)
+        require(interactive == development, "Interactive build changed the shared UI resources")
     if args.ram_test:
         ram = verify(args.ram_test, "development", ram_test=True)
         require(ram == development, "RAM test must not change the display resources")

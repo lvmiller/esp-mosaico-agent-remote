@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "vpn_route.h"
 #include "vpn_clock.h"
+#ifdef AGENT_REMOTE_MICROLINK_LIVE
+#include "vpn_live.h"
+#endif
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -15,6 +18,9 @@ struct vpn_route {
     vpn_permit_t permit;
     uint32_t source;
     uint64_t version;
+#ifdef AGENT_REMOTE_MICROLINK_LIVE
+    uint64_t binding;
+#endif
     vpn_request_t *request;
     int fd;
     int64_t deadline;
@@ -30,8 +36,13 @@ static bool overlay(uint32_t ip)
 static bool admitted(const vpn_route_t *r)
 {
     const vpn_session_t *s = r->owner;
-    return s && s->route == r && !r->lost && vpn_allowed(s, r->permit.ticket) &&
-           app_vault_slot_version(s->vault, r->permit.slot) == r->version;
+    if (!s || s->route != r || r->lost || !vpn_allowed(s, r->permit.ticket) ||
+        app_vault_slot_version(s->vault, r->permit.slot) != r->version) return false;
+#ifdef AGENT_REMOTE_MICROLINK_LIVE
+    return vpn_live_binding(r->owner, r->permit.ticket, r->source, r->permit.peer, r->permit.node_key) == r->binding;
+#else
+    return true;
+#endif
 }
 
 static app_ssh_result_t readiness(vpn_route_t *r)
@@ -91,11 +102,18 @@ vpn_route_t *vpn_route_begin(vpn_session_t *s, const vpn_permit_t *p)
     if (!overlay(src) || src == p->peer) return NULL;
     bool up = net->peer_up(s->client, p->peer);
     if (!vpn_allowed(s, p->ticket)) return NULL;
+#ifdef AGENT_REMOTE_MICROLINK_LIVE
+    uint64_t binding = vpn_live_binding(s, p->ticket, src, p->peer, p->node_key);
+    if (!binding) return NULL;
+#endif
     vpn_route_t *r = calloc(1, sizeof *r);
     if (!r) return NULL;
     *r = (vpn_route_t){.owner = s, .permit = *p, .source = src, .fd = -1,
                        .deadline = vpn_uptime_ms() + 10000, .waiting = !up || !carrier,
                        .version = app_vault_slot_version(s->vault, p->slot)};
+#ifdef AGENT_REMOTE_MICROLINK_LIVE
+    r->binding = binding;
+#endif
     if (!up) r->request = net->request(s->client, p->peer);
     if (!up && !r->request) {
         free(r);

@@ -5,8 +5,8 @@
 #include "microlink_internal.h"
 #include <string.h>
 
-// Initialize the real client, not the network. No credential string, socket,
-// provisioning service or login URL is accepted by this offline profile.
+// Import keys only. The interactive worker alone may subsequently start
+// networking; the offline build has a link-time interlock.
 static void *prepare(const vpn_keys_t *keys)
 {
     const microlink_config_t config = {.vault_keys = keys->private_key};

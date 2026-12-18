@@ -28,6 +28,9 @@ static void stop_unused(desk_t *d)
     if (!d->radio) return;
     for (unsigned i=0;i<APP_VAULT_CAPACITY;++i) for (unsigned j=0;j<SERVICE_COUNT;++j) {
         const desk_link_t *l=d->hosts[i].links[j];
+#ifdef AGENT_REMOTE_MICROLINK_LIVE
+        if (l==d->vpn_link) continue; // The port owns its own radio demand.
+#endif
         if (l && !l->retained) return;
     }
     d->radio_fault=!d->net->stop();
@@ -62,6 +65,14 @@ void desk_disconnect(desk_t *d,unsigned slot,service_t service,const char *reaso
     if (d->view.selected==l) desk_notice(d,pending ? "Unknown outcome. Check the computer before acting again. No retry." :
                                             reason ? reason : "Disconnected");
     clear_channels(l);
+#ifdef AGENT_REMOTE_MICROLINK_LIVE
+    if (l==d->vpn_link) {
+        d->vpn_link=NULL;
+        remote_clear(&d->vpn_route,sizeof(d->vpn_route));
+        d->vpn->close();
+        if (d->view.route==VPN_STATUS && reason) d->view.error=reason;
+    } else
+#endif
     app_ssh_free(l->ssh);
     remote_clear(l,sizeof(*l)); free(l);
     s->links[service]=NULL;
@@ -74,12 +85,28 @@ void desk_connect(desk_t *d)
     const selection_t *v=&d->view;
     station_t *s=&d->hosts[v->slot];
     if (s->links[v->service] || !*s->label) return;
+#ifdef AGENT_REMOTE_MICROLINK_LIVE
+    if (!v->vpn.peer.ticket && desk_vpn_address(s->meta.address)) {
+        s->status[v->service]="Use Hosts / Tailscale";
+        return;
+    }
+#endif
     desk_link_t *l=calloc(1,sizeof(*l));
     if (!l) { s->status[v->service]="Not enough memory"; return; }
     l->slot=v->slot;
     l->service=v->service;
     l->policy=v->policy;
     l->deadline=d->now+25000;
+#ifdef AGENT_REMOTE_MICROLINK_LIVE
+    if (v->vpn.peer.ticket) {
+        if (!desk_vpn_open_route(d,l)) {
+            remote_clear(l,sizeof(*l)); free(l);
+            s->status[v->service]="Tailscale route unavailable";
+            return;
+        }
+        s->status[v->service]="Verifying SSH";
+    } else
+#endif
     s->status[v->service]="Joining Wi-Fi";
     s->links[v->service]=l;
 }
@@ -97,6 +124,9 @@ static uint32_t net_generation(const desk_t *d)
 
 static bool local_peer(const desk_t *d,const desk_link_t *l)
 {
+#ifdef AGENT_REMOTE_MICROLINK_LIVE
+    if (desk_vpn_address(l->peer)) return false;
+#endif
     return l->net_generation==net_generation(d) && d->net->local(l->peer)==DESK_LOCAL &&
            l->net_generation==net_generation(d);
 }
@@ -132,6 +162,9 @@ static const char *login(desk_t *d,desk_link_t *l,station_t *s)
         } else {
             strcpy(l->peer,address);
         }
+#ifdef AGENT_REMOTE_MICROLINK_LIVE
+        if (desk_vpn_address(l->peer)) return "Use a saved numeric Tailscale peer";
+#endif
         l->net_generation=generation;
         desk_net_t state=d->net->local(l->peer);
         if (state==DESK_WAIT && !named) return NULL;
@@ -244,13 +277,44 @@ static const char *codex_step(desk_t *d,desk_link_t *l,station_t *s)
     return err;
 }
 
+#ifdef AGENT_REMOTE_MICROLINK_LIVE
+static const char *vpn_step(desk_t *d,desk_link_t *l)
+{
+    if (!desk_vpn_valid(d,l->slot,&d->vpn_route)) return "Tailscale peer or SSH record changed";
+    app_ssh_client_t *ssh=NULL;
+    app_ssh_result_t result=d->vpn->step(&ssh);
+    if (!desk_vpn_valid(d,l->slot,&d->vpn_route)) return "Tailscale peer or SSH record changed";
+    switch (result) {
+    case APP_SSH_AGAIN: return l->authenticated ? "Tailscale route lost" : NULL;
+    case APP_SSH_READY:
+        if (!ssh || (l->authenticated && l->ssh!=ssh)) return "Tailscale route lost";
+        l->ssh=ssh;
+        l->authenticated=true;
+        return NULL;
+    case APP_SSH_PIN_MISMATCH: return "Host pin changed. Login blocked.";
+    case APP_SSH_DENIED: return "Tailscale route or SSH denied";
+    case APP_SSH_TIMEOUT: return "SSH timeout";
+    default: return "Tailscale route lost";
+    }
+}
+#endif
+
 static const char *step(desk_t *d,desk_link_t *l,station_t *s,bool check)
 {
     if (l->retained) return NULL;
-    if (!l->authenticated) return login(d,l,s);
-    if (l->net_generation!=net_generation(d) ||
-        (check && (!local_peer(d,l) || app_ssh_connect_step(l->ssh)!=APP_SSH_READY)))
-        return "Network lost";
+#ifdef AGENT_REMOTE_MICROLINK_LIVE
+    if (l==d->vpn_link) {
+        bool ready=l->authenticated;
+        const char *err=vpn_step(d,l);
+        if (err || !ready) return err;
+    } else
+#endif
+    {
+        if (!l->authenticated) return login(d,l,s);
+        if (l->net_generation!=net_generation(d) ||
+            (check && (!local_peer(d,l) || app_ssh_connect_step(l->ssh)!=APP_SSH_READY)))
+            return "Network lost";
+    }
     if (d->vault && l->owner.lock!=REMOTE_OPEN) {
         l->owner.epoch=d->epoch-1;
         remote_apply(&l->owner,&(remote_event_t){.kind=REMOTE_UNLOCK,.epoch=d->epoch-1,.now=d->now});
@@ -268,6 +332,9 @@ static const char *step(desk_t *d,desk_link_t *l,station_t *s,bool check)
 
 void desk_pump(desk_t *d)
 {
+#ifdef AGENT_REMOTE_MICROLINK_LIVE
+    if (d->vpn_link && (!d->vault || !desk_permitted(d))) desk_drop_vpn(d,"Tailscale access closed");
+#endif
     bool check=d->now>=d->next_check;
     if (check) d->next_check=d->now+1000;
     for (unsigned i=0;i<APP_VAULT_CAPACITY;++i) for (unsigned j=0;j<SERVICE_COUNT;++j) {
@@ -285,6 +352,9 @@ void desk_pump(desk_t *d)
 
 void desk_suspend_links(desk_t *d)
 {
+#ifdef AGENT_REMOTE_MICROLINK_LIVE
+    desk_drop_vpn(d,NULL);
+#endif
     for (unsigned i=0;i<APP_VAULT_CAPACITY;++i) {
         station_t *s=&d->hosts[i];
         desk_clear_checkpoint(s);

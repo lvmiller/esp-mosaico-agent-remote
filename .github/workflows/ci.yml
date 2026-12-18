@@ -79,7 +79,10 @@ jobs:
           echo "LD_LIBRARY_PATH=$PWD/libssh/lib" >> "$GITHUB_ENV"
       - name: Build and run portable host tests with isolated peers
         run: |
+          python tools/microlink.py --fetch
+          python tools/microlink.py --stage build-microlink/stage-a
           cmake -S tests/host -B build-host -GNinja -DCMAKE_C_COMPILER=clang \
+            -DVPN_CJSON_DIR="$PWD/build-microlink/stage-a/components/espressif__cjson/cJSON" \
             -DCMAKE_BUILD_TYPE=Release -DPython3_EXECUTABLE="$(command -v python)"
           cmake --build build-host --parallel 4
           ctest --test-dir build-host --output-on-failure --no-tests=error
@@ -89,10 +92,8 @@ jobs:
           ctest --test-dir build-ml-dates --output-on-failure --no-tests=error
       - name: Verify pinned MicroLink sources and run sanitizer tests
         run: |
-          python tools/microlink.py --fetch
           python tests/microlink/test_port.py
           port=build-microlink/stage-a
-          python tools/microlink.py --stage "$port"
           cc -std=gnu11 -Wall -Wextra -Werror -fsanitize=address,undefined \
             -I"$port/components/microlink/src" tests/microlink/test_hostname.c -o build-microlink/test_hostname
           build-microlink/test_hostname
@@ -139,4 +140,7 @@ jobs:
           idf.py -B build-development -DAGENT_REMOTE_PROFILE=development system-update-bundle
           python tools/microlink.py --fetch
           idf.py -B build-microlink -DAGENT_REMOTE_PROFILE=development -DAGENT_REMOTE_MICROLINK=ON system-update-bundle
-          "$ESP_IRIS_PYTHON" tests/verify_firmware_profiles.py build-production build-development --microlink build-microlink
+          idf.py -B build-microlink-live -DAGENT_REMOTE_PROFILE=development -DAGENT_REMOTE_MICROLINK=ON \
+            -DAGENT_REMOTE_MICROLINK_LIVE=ON system-update-bundle
+          "$ESP_IRIS_PYTHON" tests/verify_firmware_profiles.py build-production build-development \
+            --microlink build-microlink --microlink-live build-microlink-live

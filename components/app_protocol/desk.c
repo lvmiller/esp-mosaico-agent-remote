@@ -6,6 +6,9 @@
 
 static void leave(desk_t *d)
 {
+#ifdef AGENT_REMOTE_MICROLINK_LIVE
+    if (d->view.route==VPN_STATUS) desk_vpn_leave(d);
+#endif
     desk_scan_stop(d);
     desk_voice_clear(d);
     if (d->view.selected) {
@@ -61,6 +64,13 @@ static void list(desk_t *d,panel_t *o)
     strcpy(o->heading,headings[d->tab]);
     picker_t pick={.panel=o};
     if (d->tab==REMOTE_HOSTS) {
+#ifdef AGENT_REMOTE_MICROLINK_LIVE
+        if (d->vpn) {
+            panel_row_t row={0};
+            desk_vpn_row(d,&row);
+            emit(&pick,&row);
+        }
+#endif
         unsigned available=APP_VAULT_CAPACITY;
         for (unsigned i=0;i<APP_VAULT_CAPACITY;++i) {
             station_t *s=&d->hosts[i];
@@ -133,6 +143,13 @@ static void refresh(desk_t *d,bool force)
     o->token=d->shown.token;
     o->tab=d->tab;
     desk_counts(d,&o->online,&o->attention);
+#ifdef AGENT_REMOTE_MICROLINK_LIVE
+    if (d->vpn && (d->view.route>=VPN_STATUS || d->view.vpn.peer.ticket)) {
+        unsigned ticket=d->vpn->status().ticket;
+        force|=ticket!=d->vpn_frame_ticket;
+        d->vpn_frame_ticket=ticket;
+    }
+#endif
     switch (d->view.route) {
     case LIST: list(d,o); break;
     case SOURCE: {
@@ -151,6 +168,11 @@ static void refresh(desk_t *d,bool force)
         o->kind=PANEL_RESULT; strcpy(o->heading,"Workspace");
         strcpy(o->subject,"Connection and vault");
         snprintf(o->body,sizeof(o->body),"%s",d->view.error); break;
+#ifdef AGENT_REMOTE_MICROLINK_LIVE
+    case VPN_STATUS: case VPN_SETTINGS: case VPN_IDENTITY: case VPN_DATE: case VPN_TIME: case VPN_CLOCK_REVIEW:
+    case VPN_ENROLL_REVIEW: case VPN_RESUME_REVIEW: case VPN_FORGET_REVIEW: case VPN_PEER: case VPN_SERVICES:
+        desk_vpn_panel(d,o); break;
+#endif
     default: desk_host_panel(d,o); break;
     }
     // Counts are independent of the touch target. Deliver them without
@@ -169,6 +191,9 @@ static void open_row(desk_t *d,const panel_row_t *row)
     if (!*row->title || row->id.host>APP_VAULT_CAPACITY) return;
     if (!row->id.host) {
         if (d->tab==REMOTE_MODELS) d->view.route=ASK;
+#ifdef AGENT_REMOTE_MICROLINK_LIVE
+        else if (d->tab==REMOTE_HOSTS && d->vpn) desk_vpn_status(d);
+#endif
         return;
     }
     unsigned slot=(unsigned)row->id.host-1;
@@ -217,6 +242,9 @@ static void dispatch(desk_t *d,const panel_input_t *in)
             desk_source_t *s=d->view.selected->source;
             if (!s->input(s,in->key,in->text)) leave(d);
         } else if (d->view.route==NOTICE || d->view.route==ASK) leave(d);
+#ifdef AGENT_REMOTE_MICROLINK_LIVE
+        else if (desk_vpn_input(d,in)) return;
+#endif
         else desk_host_input(d,in);
     }
 }
@@ -225,6 +253,15 @@ void desk_step(desk_t *d,uint64_t now,const panel_input_t *input)
 {
     if (input && !d->vault) return;
     d->now=now;
+#ifdef AGENT_REMOTE_MICROLINK_LIVE
+    // A displayed login may have changed QR or state since the previous frame.
+    // Navigation from that frame cancels before polling or invalidating its token.
+    bool leaving=input && d->view.route==VPN_STATUS &&
+        (input->key==PANEL_BACK || (input->key==PANEL_TAB && input->value<=REMOTE_HOSTS)) &&
+        input->epoch==d->shown.epoch && input->token==d->shown.token &&
+        desk_permitted(d) && !d->storage_fault;
+    if (leaving) { dispatch(d,input); input=NULL; }
+#endif
     desk_pump(d);
     if (!d->vault) return;
     // Check again after processing network events, even when a touch was
@@ -237,6 +274,10 @@ void desk_step(desk_t *d,uint64_t now,const panel_input_t *input)
         return;
     }
     bool active=d->voice.phase==RECORDING || d->voice.phase==UPLOADING;
+#ifdef AGENT_REMOTE_MICROLINK_LIVE
+    if (leaving) { refresh(d,true); return; }
+    if (!input && d->view.route==VPN_STATUS) { refresh(d,false); return; }
+#endif
     if (input || active || now>=d->next_refresh) refresh(d,false);
     if (input) { dispatch(d,input); refresh(d,true); }
     else if (active && desk_voice_step(d)) refresh(d,false);

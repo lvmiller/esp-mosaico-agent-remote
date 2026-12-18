@@ -30,6 +30,14 @@ typedef struct {
     bool (*panel)(panel_t *out);
     bool (*post)(const panel_input_t *input);
     bool (*take_preview)(app_scan_preview_t *out);
+#ifdef AGENT_REMOTE_MICROLINK_LIVE
+    // Only the local private canvas may copy a login URL. NULL checks validity.
+    bool (*login_code)(uint64_t id, char out[256]);
+    void (*login_presented)(uint64_t id);
+    // Arm before posting a confirmation. Cancellation cannot wait on the mailbox.
+    void (*login_arm)(void);
+    void (*login_cancel)(void);
+#endif
     // Immediate release/cancel path, independent of the command mailbox.
     void (*mic_signal)(mic_signal_t signal);
     // Optional simulator only. Never used by the live panel port.

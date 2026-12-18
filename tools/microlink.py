@@ -258,6 +258,356 @@ def network_port(ml):
     tls_port(ml)
 
 
+def live_code(code, offline=None):
+    out = b'#ifdef AGENT_REMOTE_MICROLINK_LIVE\r\n' + code.strip(b'\n').replace(b'\n', b'\r\n') + b'\r\n'
+    if offline is not None:
+        out += b'#else\r\n' + offline
+    return out + b'#endif\r\n'
+
+
+def live_alternative(data, first, following, code):
+    # Keep offline source byte-for-byte inside the other preprocessor branch.
+    if data.count(first) != 1 or data.count(following) != 1 or data.index(first) >= data.index(following):
+        raise SystemExit(f'Unexpected live MicroLink section: {first!r} to {following!r}')
+    return replace_span(data, first, following, live_code(code, data[data.index(first):data.index(following)]))
+
+
+def live_port(ml):
+    header = ml['include/microlink_internal.h']
+    anchor = b'#include "vpn_request.h"\r\n'
+    header = replace_once(header, anchor, anchor + live_code(b'#include "vpn_live_control.h"'))
+    anchor = b'    } lp;\r\n'
+    header = replace_once(header, anchor, live_code(b'        bool vpn_http_ok;') + anchor)
+    anchor = b'    vpn_request_t vpn_handshake;\r\n'
+    header = replace_once(header, anchor, anchor + live_code(b'''
+    vpn_control_t vpn_control;
+    bool vpn_map_dropped;
+    struct {
+        uint32_t ip;
+        uint8_t key[32];
+    } vpn_wg_view[ML_MAX_PEERS];
+'''))
+    anchor = b'/* ml_coord_tls.c (CONFIG_ML_CTRL_TLS) */'
+    ml['include/microlink_internal.h'] = replace_once(header, anchor, live_code(b'''
+bool vpn_live_wg_match(const microlink_t *ml, uint32_t ip, const uint8_t key[32]);
+''') + anchor)
+    ml['include/vpn_live_control.h'] = (PORT / 'vpn_live_control.h').read_bytes()
+
+    # The only exposed QR channel in the live image is the owner gate.
+    header = ml['include/microlink.h']
+    api = b'esp_err_t microlink_get_auth_url(microlink_t *ml, char *buf, size_t buf_len);\r\n'
+    ml['include/microlink.h'] = replace_once(header, api,
+        b'#ifndef AGENT_REMOTE_MICROLINK_LIVE\r\n' + api + b'#endif\r\n')
+
+    coord = ml['src/ml_coord.c']
+    # Live registration is decoded only on a completed stream-1 HTTP success.
+    # On authorized registration the initial authenticated netmap supplies Node
+    # metadata; never salvage a JSON substring from an error response.
+    first = b'/* ml->auth_url is written by the coord task'
+    following = b'/* The IPv6 entry of a node'
+    coord = live_alternative(coord, first, following, b'''
+#if !defined(CONFIG_ML_CTRL_TLS) || !defined(CONFIG_ML_CTRL_TLS_VERIFY_CERT)
+#error Live MicroLink requires authenticated control TLS
+#endif
+
+static int live_registration(microlink_t *ml, const char *body, size_t len) {
+    switch (ml->vpn_control.registration(ml->vpn_control.owner, ml->vpn_control.ticket,
+                                        body, len, ml->auth_url)) {
+    case VPN_CONTROL_APPROVED: return 0;
+    case VPN_CONTROL_LOGIN: return ML_REG_NEEDS_LOGIN;
+    case VPN_CONTROL_PENDING: return ML_REG_PENDING;
+    default: return ML_REG_AUTH_FAILED;
+    }
+}
+
+static void live_control_lost(microlink_t *ml) {
+    ml->vpn_control.lost(ml->vpn_control.owner, ml->vpn_control.ticket);
+    xEventGroupClearBits(ml->events, ML_EVT_COORD_REGISTERED);
+}
+''')
+    anchor = (b'    char *json_str = cJSON_PrintUnformatted(root);\r\n'
+              b'    cJSON_Delete(root);\r\n    if (!json_str) return -1;\r\n\r\n'
+              b'    size_t json_len = strlen(json_str);\r\n    ESP_LOGI(TAG, "RegisterRequest:')
+    serializer, rest = anchor.split(b'\r\n', 1)
+    coord = replace_once(coord, anchor, live_code(b'''
+    /* Avoid unerasable intermediate copies from cJSON's growing printer. */
+    enum { REGISTER_CAPACITY = 8192 };
+    cJSON *secret = cJSON_GetObjectItemCaseSensitive(root, "Followup");
+    char *json_str = ml_psram_malloc(REGISTER_CAPACITY);
+    if (json_str && ((followup && !cJSON_IsString(secret)) ||
+                     !cJSON_PrintPreallocated(root, json_str, REGISTER_CAPACITY, false))) {
+        vpn_live_erase(json_str, REGISTER_CAPACITY);
+        free(json_str);
+        json_str = NULL;
+    }
+    if (cJSON_IsString(secret)) vpn_live_erase(secret->valuestring, strlen(secret->valuestring));
+''', serializer + b'\r\n') + rest)
+
+    # Make clearing the transient plaintext happen on both success and failure.
+    coord = live_alternative(coord, b'    /* Build HTTP/2 HEADERS + DATA frames */',
+        b'    int64_t t_reg_sent = esp_timer_get_time();', b'''
+    uint8_t *h2_buf = ml_psram_malloc(json_len + 512);
+    int h2_pos = -1;
+    if (h2_buf) {
+        int h = ml_h2_build_headers_frame(h2_buf, json_len + 512, "POST", "/machine/register",
+                                          CTRL_HOST(ml), "application/json", 1, false);
+        if (h > 0) {
+            int n = ml_h2_build_data_frame(h2_buf + h, json_len + 512 - h,
+                                          (uint8_t *)json_str, json_len, 1, true);
+            if (n > 0 && noise_send(ml, noise, h2_buf, h + n) >= 0) h2_pos = h + n;
+        }
+        vpn_live_erase(h2_buf, json_len + 512);
+        free(h2_buf);
+    }
+    vpn_live_erase(json_str, REGISTER_CAPACITY);
+    free(json_str);
+    if (h2_pos < 0) return -1;
+''')
+    anchor = b'    bool got_register_end = false;\r\n'
+    coord = replace_once(coord, anchor, anchor + live_code(b'    bool overflow = false;'))
+    anchor = b'            h2_resp_len += frame_len;\r\n        }\r\n        free(frame_buf);\r\n'
+    coord = replace_once(coord, anchor, b'            h2_resp_len += frame_len;\r\n        }\r\n' +
+        live_code(b'''        else overflow = true;
+        vpn_live_erase(frame_buf, 4096);
+''') + b'        free(frame_buf);\r\n' + live_code(b'        if (overflow) break;'))
+    coord = live_alternative(coord, b'    /* Parse H2 frames from accumulated buffer */',
+        b'\r\n/* ============================================================================\r\n * State: FETCH_PEERS',
+        b'''
+    bool status = false, ended = false, fatal = overflow;
+    size_t off = 0;
+    while (!fatal && off + 9 <= h2_resp_len) {
+        const uint8_t *f = h2_resp + off;
+        size_t n = ((size_t)f[0] << 16) | ((size_t)f[1] << 8) | f[2];
+        if (n > h2_resp_len - off - 9) break;
+        uint32_t stream = ((uint32_t)(f[5] & 0x7f) << 24) |
+                          ((uint32_t)f[6] << 16) | ((uint32_t)f[7] << 8) | f[8];
+        if (f[3] == 7 || (stream == 1 && (ended || f[3] == 3))) fatal = true;
+        if (stream == 1 && !fatal) {
+            if (f[3] == 1) {
+                if (status || !vpn_h2_success(f + 9, n, f[4])) fatal = true;
+                status = true;
+            } else if (f[3] == 0) {
+                if (!status || (f[4] & 8) || n > 8192 - resp_total) fatal = true;
+                else {
+                    memcpy(resp_buf + resp_total, f + 9, n);
+                    resp_total += n;
+                }
+            } else if (f[3] == 9) fatal = true;
+            if ((f[3] == 0 || f[3] == 1) && (f[4] & 1)) ended = true;
+        }
+        off += n + 9;
+    }
+    int result = -1;
+    if (fatal || (ended && (!got_register_end || !status || !resp_total)) ||
+        (!ended && resp_total)) {
+        result = live_registration(ml, NULL, 0);
+    } else if (ended) {
+        uint8_t wu[13];
+        int size = ml_h2_build_window_update(wu, sizeof wu, 0, (uint32_t)resp_total);
+        result = live_registration(ml, (const char *)resp_buf, resp_total);
+        noise_send(ml, noise, wu, size);
+    } else if (followup) {
+        result = ML_REG_PENDING; // an interrupted long-held Followup; not approval
+    }
+    vpn_live_erase(resp_buf, resp_total);
+    vpn_live_erase(h2_resp, h2_resp_len);
+    free(resp_buf);
+    free(h2_resp);
+    return result;
+}
+''')
+
+    # Publish the authenticated map before downstream peer updates can change
+    # forwarding. An incomplete delivery retires the snapshot and restarts
+    # from a full map; no subsequent delta can repair a missing update.
+    for old, new in (
+        (b'                    free(done);\r\n                }\r\n            }',
+         b'                    free(done);\r\n                    dropped_any = true;\r\n                }\r\n'
+         b'            } else dropped_any = true;'),
+        (b'            if (!update) continue;\r\n\r\n            update->action = ML_PEER_REMOVE;',
+         b'            if (!update) { dropped_any = true; continue; }\r\n\r\n'
+         b'            update->action = ML_PEER_REMOVE;'),
+        (b'                free(update);\r\n            }\r\n        }\r\n    }\r\n\r\n    /* Handle PeersChangedPatch',
+         b'                free(update);\r\n                dropped_any = true;\r\n'
+         b'            }\r\n        }\r\n    }\r\n\r\n    /* Handle PeersChangedPatch'),
+        (b'                        free(update);\r\n                    }\r\n                }',
+         b'                        free(update);\r\n                        dropped_any = true;\r\n'
+         b'                    }\r\n                } else dropped_any = true;'),
+    ):
+        coord = replace_once(coord, old, new)
+    anchor = b'static void parse_peers_from_map_response(microlink_t *ml, cJSON *root) {'
+    coord = replace_once(coord, anchor, live_code(b'''
+#define VPN_MAP_DROP(ml) do { dropped_any = true; (ml)->vpn_map_dropped = true; live_control_lost(ml); } while (0)
+''', b'#define VPN_MAP_DROP(ml) (dropped_any = true)\r\n') + anchor)
+    old = b'dropped_any = true;'
+    if coord.count(old) != 10:  # nine drop sites and the live macro
+        raise SystemExit('Unexpected MicroLink peer map drop sites')
+    start = coord.index(anchor)
+    coord = coord[:start] + coord[start:].replace(old, b'VPN_MAP_DROP(ml);')
+    anchor = b'/* Add Endpoints + EndpointTypes arrays'
+    coord = replace_once(coord, anchor, b'#undef VPN_MAP_DROP\r\n\r\n' + anchor)
+
+    for root, initial in (('update_json', False), ('map_json', True)):
+        marker = ('    log_map_health(' + root + ');\r\n').encode()
+        if initial:
+            marker += b'    parse_self_node_from_map(ml, map_json);\r\n'
+        early = 'return -1;' if initial else 'return false;'
+        coord = replace_once(coord, marker, live_code(f'''
+    if (!ml->vpn_control.map(ml->vpn_control.owner, ml->vpn_control.ticket, {root},
+                             {str(initial).lower()})) {{
+        cJSON_Delete({root});
+        {early}
+    }}
+    ml->vpn_map_dropped = false;
+'''.encode()) + marker)
+    anchor = b'    cJSON_Delete(update_json);\r\n}\r\n'
+    coord = replace_once(coord, anchor, b'    cJSON_Delete(update_json);\r\n' +
+        live_code(b'    return !ml->vpn_map_dropped;', b'    return true;\r\n') + b'}\r\n')
+    coord = replace_once(coord, b'static void lp_handle_message(', b'static bool lp_handle_message(')
+    coord = replace_once(coord, b'''    cJSON *update_json = cJSON_ParseWithLength(json, len);\r
+    if (!update_json) {\r
+        ESP_LOGW(TAG, "Long-poll message: JSON parse failed (%u bytes)", (unsigned)len);\r
+        return;\r
+    }''', b'''
+#ifdef AGENT_REMOTE_MICROLINK_LIVE
+    cJSON *update_json = vpn_control_json(json, len);
+    if (!update_json) return false;
+#else
+    cJSON *update_json = cJSON_ParseWithLength(json, len);
+    if (!update_json) {
+        ESP_LOGW(TAG, "Long-poll message: JSON parse failed (%u bytes)", (unsigned)len);
+        return true;
+    }
+#endif'''.strip(b'\n').replace(b'\n', b'\r\n'))
+    coord = replace_once(coord, b'            lp_handle_message(ml, (const char *)(m + 4), mlen);',
+        b'            if (!lp_handle_message(ml, (const char *)(m + 4), mlen)) return -1;')
+    anchor = b'    cJSON *map_json = cJSON_ParseWithLength((const char *)ml->coord_st.lp.msg + msg_off, msg_len);\r\n'
+    coord = replace_once(coord, anchor, live_code(
+        b'    cJSON *map_json = vpn_control_json((const char *)ml->coord_st.lp.msg + msg_off, msg_len);', anchor))
+    anchor = b'    /* Updates that arrived complete behind the netmap apply on top of it. */'
+    coord = replace_once(coord, anchor, live_code(b'''
+    if (ml->vpn_map_dropped) return -1;
+    if (stream_closed) ml->vpn_control.closing(ml->vpn_control.owner, ml->vpn_control.ticket);
+''') + anchor)
+    anchor = b'        if (f_type == 0x00) {  /* DATA */\r\n'
+    coord = replace_once(coord, anchor, live_code(b'''
+        if (f_stream == 5 && f_type == 0x01 && !ml->coord_st.lp.vpn_http_ok) {
+            if (!vpn_map_headers(&ml->vpn_control, payload, f_len, f_flags, ml->auth_url)) return -1;
+            ml->coord_st.lp.vpn_http_ok = true;
+        }
+        if (f_stream == 5 && f_type == 0x00 &&
+            (!ml->coord_st.lp.vpn_http_ok || (f_flags & 8))) return -1;
+''') + anchor)
+    anchor = b'    /* Replenish HTTP/2 flow control (connection + stream level). */'
+    coord = replace_once(coord, anchor, live_code(b'''
+    if (h2.stream5_closed) ml->vpn_control.closing(ml->vpn_control.owner, ml->vpn_control.ticket);
+''') + anchor)
+    anchor = b'        if (sel <= 0) return 0;  /* No data available or error */'
+    coord = replace_once(coord, anchor, live_code(b'        if (sel < 0) return -1;') + anchor)
+    first = b'        /* Message completion check: 4-byte length prefix at the start.'
+    following = b'        uint64_t now = ml_get_time_ms();\r\n        if (!msg_complete'
+    coord = live_alternative(coord, first, following, b'''
+        size_t have = ml->coord_st.lp.msg_len;
+        if (have >= 4) {
+            const uint8_t *mb = ml->coord_st.lp.msg;
+            msg_len = (size_t)mb[0] | ((size_t)mb[1] << 8) |
+                      ((size_t)mb[2] << 16) | ((size_t)mb[3] << 24);
+            if (!msg_len || msg_len > ML_JSON_BUFFER_SIZE) return -1;
+            msg_off = 4;
+            msg_complete = have - msg_off >= msg_len;
+        }
+''')
+    # A forward declaration keeps the loss notification at the common close path.
+    point = b'static void coord_close_conn(microlink_t *ml) {\r\n'
+    coord = replace_once(coord, point, live_code(b'static void live_control_lost(microlink_t *ml);') +
+        point + live_code(b'    live_control_lost(ml);'))
+    anchor = b'        /* Check for commands (non-blocking) */'
+    coord = replace_once(coord, anchor, live_code(b'''
+        if (!ml->vpn_control.tick(ml->vpn_control.owner, ml->vpn_control.ticket)) break;
+''') + anchor)
+    anchor = b'            ml->state = ML_STATE_CONNECTED;\r\n'
+    coord = replace_once(coord, anchor, anchor + live_code(b'''
+            ml->vpn_control.ready(ml->vpn_control.owner, ml->vpn_control.ticket);
+'''))
+    anchor = b'        case COORD_RECONNECTING:\r\n'
+    coord = replace_once(coord, anchor, anchor + live_code(b'            live_control_lost(ml);'))
+    for anchor in (b'                    ESP_LOGW(TAG, "Control plane watchdog timeout");',
+                   b'                        ESP_LOGW(TAG, "H2 PING send failed, reconnecting");',
+                   b'                    ESP_LOGW(TAG, "Long-poll connection lost");',
+                   b'                state = COORD_RECONNECTING;\r\n                break;\r\n'
+                   b'            case ML_CMD_UPDATE_ENDPOINTS:'):
+        indent = anchor[:len(anchor) - len(anchor.lstrip())]
+        coord = replace_once(coord, anchor, live_code(indent + b'live_control_lost(ml);') + anchor)
+    anchor = b'    memset(&noise, 0, sizeof(noise));\r\n    /* Free this instance'
+    coord = replace_once(coord, anchor, live_code(b'''
+    vpn_live_erase(ml->auth_url, sizeof ml->auth_url);
+    ml->vpn_control.end(ml->vpn_control.owner, ml->vpn_control.ticket);
+''') + anchor)
+
+    # Old and new upstream messages contain unsanitized server-controlled
+    # strings and byte dumps. Disable that logging at compile time in live
+    # coordinator, relay and peer sources, irrespective of IDF log settings.
+    no_private_logs = live_code(b'#undef LOG_LOCAL_LEVEL\n#define LOG_LOCAL_LEVEL 0')
+    ml['src/ml_coord.c'] = no_private_logs + coord
+    for name in ('ml_derp', 'ml_coord_tls', 'ml_wg_mgr'):
+        ml[f'src/{name}.c'] = no_private_logs + ml[f'src/{name}.c']
+
+    # An authenticated map can lead the WG queue. Never dial into an old WG
+    # peer merely because it still occupies the chosen IP during a rotation.
+    wg = ml['src/ml_wg_mgr.c']
+    anchor = b'static void process_peer_updates(microlink_t *ml) {'
+    wg = replace_once(wg, anchor, live_code(b'''
+bool vpn_live_wg_match(const microlink_t *ml, uint32_t ip, const uint8_t key[32]) {
+    bool matched = false;
+    taskENTER_CRITICAL(&vpn_wg_view_lock);
+    for (int i = 0; i < ML_MAX_PEERS; i++) {
+        if (ml->vpn_wg_view[i].ip == ip) {
+            if (matched || memcmp(ml->vpn_wg_view[i].key, key, 32) != 0) {
+                matched = false;
+                break;
+            }
+            matched = true;
+        }
+    }
+    taskEXIT_CRITICAL(&vpn_wg_view_lock);
+    return matched;
+}
+
+''') + anchor)
+    anchor = b'static void remove_peer_idx(microlink_t *ml, int idx);'
+    wg = replace_once(wg, anchor, live_code(b'''
+static portMUX_TYPE vpn_wg_view_lock = portMUX_INITIALIZER_UNLOCKED;
+
+static void vpn_wg_publish(microlink_t *ml, int idx) {
+    const ml_peer_t *p = &ml->peers[idx];
+    if (p->wg_peer_index < 0) return;
+    taskENTER_CRITICAL(&vpn_wg_view_lock);
+    ml->vpn_wg_view[idx].ip = p->vpn_ip;
+    memcpy(ml->vpn_wg_view[idx].key, p->public_key, 32);
+    taskEXIT_CRITICAL(&vpn_wg_view_lock);
+}
+
+static void vpn_wg_forget(microlink_t *ml, int idx) {
+    taskENTER_CRITICAL(&vpn_wg_view_lock);
+    ml->vpn_wg_view[idx].ip = 0;
+    taskEXIT_CRITICAL(&vpn_wg_view_lock);
+}
+''') + anchor)
+    for anchor in (b'            __atomic_store_n(&ml->wg_session_up_ip[idx], 0, __ATOMIC_RELEASE);',
+                   b'        __atomic_store_n(&ml->wg_session_up_ip[idx], 0, __ATOMIC_RELEASE);\r\n'
+                   b'        wireguardif_remove_peer((struct netif *)ml->wg_netif, (u8_t)p->wg_peer_index);'):
+        wg = replace_once(wg, anchor, live_code(b'        vpn_wg_forget(ml, idx);') + anchor)
+    anchor = b'    /* Notify app via callback */\r\n    if (ml->peer_cb) {'
+    wg = replace_once(wg, anchor, live_code(b'    vpn_wg_publish(ml, idx);') + anchor)
+    anchor = b'    /* Shutdown WireGuard interface */'
+    wg = replace_once(wg, anchor, live_code(b'''
+    taskENTER_CRITICAL(&vpn_wg_view_lock);
+    memset(ml->vpn_wg_view, 0, sizeof ml->vpn_wg_view);
+    taskEXIT_CRITICAL(&vpn_wg_view_lock);
+''') + anchor)
+    ml['src/ml_wg_mgr.c'] = wg
+
+
 def port_sources(archives, fetch):
     with archive(archives / 'microlink.zip', fetch) as package, archive(archives / 'upstream.zip', fetch) as upstream:
         ml = files(package, 'microlink/')
@@ -276,6 +626,7 @@ def port_sources(archives, fetch):
 
     vault_port(ml)
     network_port(ml)
+    live_port(ml)
     ml['src/ml_hostname.h'] = (PORT / 'ml_hostname.h').read_bytes()
     wg = replace_once(ml['src/ml_wg_mgr.c'], b'#include <string.h>', b'#include <string.h>\r\n#include "ml_hostname.h"')
     ml['src/ml_wg_mgr.c'] = replace_once(wg,
@@ -287,7 +638,7 @@ def port_sources(archives, fetch):
     staged.update({f'components/espressif__cjson/{name}': data for name, data in cjson.items()})
     staged.update({f'test/host/{name}': data for name, data in tests.items()})
     for name in ('CMakeLists.txt', 'idf_component.yml', 'vpn_session.h', 'vpn_session.c', 'vpn_device.c',
-                 'vpn_route.h', 'vpn_route.c'):
+                 'vpn_route.h', 'vpn_route.c', 'vpn_live.h', 'vpn_live.c', 'vpn_live_private.h'):
         staged[f'components/microlink_port/{name}'] = (PORT / name).read_bytes()
     # A new component manifest makes the IDF solver re-resolve even unrelated packages.
     constraints = [f"{name}=={item['version']}\n" for name, item in locked().items()

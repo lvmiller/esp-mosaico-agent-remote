@@ -21,7 +21,7 @@ production-grade credential holder or a remote-access gateway.
 | Live Herdr and Hermes | Isolated integration tests exercise the protocol and authorization paths described below. Live device connection was blocked because the S31 and computers had no shared on-link IPv4 network. | Real session discovery and control on S31 are not qualified. |
 | Model discovery | Profile discovery on capability refusal is read-only. One-shot **Ask a model** is disabled; no fallback route is used. | Provider calls and billing behavior still need device qualification. |
 | Other device behavior | The intended operation and test procedures below document the current build. | Dictation, battery behavior, lock behavior and service qualification still need device work. |
-| Recovery and networking | Retained Vibe Mode 0.5.0 provides a USB recovery path on the lab configuration described below. | No privileged deployment or shipped private-network transport. [MicroLink Stage C](#microlink-stage-c) tests trust and routing offline, not a running VPN. |
+| Recovery and networking | Retained Vibe Mode 0.5.0 provides a USB recovery path on the lab configuration described below. | No privileged deployment or shipped private-network transport. [MicroLink Stage D](#microlink-stage-d) is a separate, unqualified development build. |
 
 ## Device operation
 
@@ -173,13 +173,45 @@ and contains `agent_remote-system-update.irisfw`. The bundle release and device
 app version end in `-production` or `-development`. Check this suffix, not the
 generic Iris capability list, before installing or connecting to a device.
 
-### MicroLink Stage C
+### MicroLink Stage D
 
-This is an **offline development probe**. Do not flash or distribute it.
-No login button, actual enrollment, automatic reconnect, tunnel, listener or
-routing change is enabled. The client is linked without upstream's unbound TCP API;
-a call from the application to `microlink_start` fails to link. Ordinary development
-and production builds need no MicroLink files and do not read or write the VPN record.
+**Experimental, not qualified for use or redistribution.** Ordinary production and
+development images have no VPN controls, client or VPN credential access. The
+Stage C probe (`1.5.2-ml-development`) remains offline: even an application call
+to `microlink_start` fails to link. Only `1.5.2-ml-live-development` permits
+networking through **Hosts → Tailscale**. Never flash the probe. Review the
+[qualification gates](#roadmap) and the complete tailnet policy before
+considering a supervised hardware trial. A build or simulator run does not
+demonstrate that the service accepted a login.
+
+**Interactive image only:**
+
+1. Unlock locally. Check UTC against a trusted phone or computer, enter it in
+   **Set UTC** as `YYYY-MM-DD` then `HH:MM:SS` and review before confirming.
+   Opening Hosts or unlocking never starts the VPN.
+2. For a new device, choose **Settings → Identity → Enroll**. Read the
+   instructions and start login explicitly. Scan the private code with your
+   phone; verify `https://login.tailscale.com` before approving the device in
+   the browser. Never enter a Tailscale password or auth key on the board.
+   Keep the screen private. The QR is not a host pairing code. Back, Home,
+   lock, completion or a two-minute attempt timeout removes it. Cancelling
+   locally cannot undo an approval already made in your browser.
+3. **Connect** resumes a saved identity, not a new browser login. If approval is
+   needed again, explicitly enroll. To replace an existing identity, confirm
+   **Forget** first. Forget removes just this device's local VPN identity; it
+   does not delete SSH hosts or revoke a node in the tailnet admin console.
+4. **Connected** refers to the VPN, not an SSH login. First save the computer's
+   numeric Tailscale IPv4, username, port and independently verified SSH host
+   fingerprint using **Add SSH host**. Install its public key on the computer.
+   Choose a matching online peer and review the exact destination, then choose
+   Herdr or Hermes. Only one VPN service can be active. An idle WireGuard peer
+   may need a handshake. Peer names do not establish identity; MagicDNS is not
+   used. Unavailable, ambiguous or changed matches require a new selection.
+5. On loss of the control connection the client can retry for up to one minute.
+   A changed Wi-Fi lease requires an explicit connection. SSH does not reconnect
+   automatically or fall back to the LAN. Lock closes the VPN even when unrelated
+   LAN sessions can stay idle. Disconnect keeps a saved login only on clean
+   authorized shutdown. If local storage is uncertain, do not assume deletion.
 
 The [session controller](tests/microlink/vpn_session.c) separates explicit
 enrollment from resuming a saved identity. Unlock does neither. A new login
@@ -210,8 +242,8 @@ device from the tailnet admin console.
   events; they do not prove service-side behavior or hardware shutdown timing.
 
 **Clock and certificates.** On each boot the unlocked operator must confirm UTC
-against a trusted phone or computer with the VPN stopped. That input screen is
-planned for Stage D. The [clock gate](tests/microlink/vpn_clock.c) sets and
+against a trusted phone or computer with the VPN stopped.
+The [clock gate](tests/microlink/vpn_clock.c) sets and
 checks system time (2025–2099), not a timezone, RTC guess or unauthenticated
 NTP response. Trust lasts less than 24 hours. A backward uptime jump, wall-clock
 error over two seconds relative to uptime, or expiry requires stopping and
@@ -226,7 +258,7 @@ The client waits for that WireGuard peer, binds the socket to the owned interfac
 and its address, then passes the connected descriptor to ordinary pinned SSH.
 The attempt has a ten-second deadline. Observed route loss, lock or revocation
 blocks further work; an operation already in progress can finish. There is no
-automatic retry. The probe also rejects `100.64.0.0/10` via the Wi-Fi path,
+automatic SSH retry. Both MicroLink builds reject `100.64.0.0/10` via the Wi-Fi path,
 including on overlapping networks. Ordinary builds retain their LAN behavior.
 
 **Discovery and privacy.** No STUN servers are allowed. Upstream 2.3.0 can
@@ -256,7 +288,7 @@ Keep actual policy, addresses and credentials out of this public repository.
 python3 tools/check_microlink_policy.py 100.64.1.1 100.64.1.2:22 100.64.1.3:2222 < tests/microlink/grants.example.json
 ```
 
-Use a fresh build directory after Stage B. Use the pinned ESP-IDF workspace above with its Python
+Use a fresh directory for each variant. Use the pinned ESP-IDF workspace above with its Python
 environment (including PyYAML), `curl` and the regular managed dependency cache:
 
 ```sh
@@ -267,7 +299,11 @@ cmake -S tests/microlink/tls -B build-ml-dates -GNinja -DPython3_EXECUTABLE="$(c
 cmake --build build-ml-dates
 ctest --test-dir build-ml-dates --output-on-failure
 idf.py -B build-microlink -DAGENT_REMOTE_PROFILE=development -DAGENT_REMOTE_MICROLINK=ON system-update-bundle
-python3 tests/verify_firmware_profiles.py build-production build-development --microlink build-microlink
+# Opt-in, network-capable development image; packaging only, no flash or sign-in.
+idf.py -B build-microlink-live -DAGENT_REMOTE_PROFILE=development -DAGENT_REMOTE_MICROLINK=ON \
+  -DAGENT_REMOTE_MICROLINK_LIVE=ON system-update-bundle
+python3 tests/verify_firmware_profiles.py build-production build-development \
+  --microlink build-microlink --microlink-live build-microlink-live
 ```
 
 The explicit fetch stores three SHA-256-pinned ZIPs in `.cache/microlink/`.
@@ -653,14 +689,26 @@ a reply, preset start or interrupt. The simulator unlock word is `demo`;
 never enter a real secret. Restart to reset the samples. Set
 `AGENT_REMOTE_SIM=offline` or `AGENT_REMOTE_SIM=empty` for other states.
 
+For the private canvas scenario, use the host test prerequisites below and a
+separate simulator build directory. This exercises the shared desk and GSP
+renderer with a disposable in-memory vault, synthetic clock status and a
+nonfunctional QR. Do not use real account information.
+
+```sh
+AGENT_REMOTE_SIM=login python3 managed_components/espressif__esp-gsp/tools/sim_bridge/run.py \
+  --project components/app_remote/host --build-dir build-sim-login --scenario tests/host/login.json
+```
+
 ### Host tests
 
 With the pinned ESP-IDF active and libssh, CMake and AsyncSSH installed:
 
 ```sh
-cmake -S tests/host -B build-host -DCMAKE_BUILD_TYPE=Release
+# After staging MicroLink above, include the pinned registration and peer parser:
+cmake -S tests/host -B build-host -DCMAKE_BUILD_TYPE=Release \
+  -DVPN_CJSON_DIR="$PWD/build-microlink/stage-a/components/espressif__cjson/cJSON"
 cmake --build build-host
-ctest --test-dir build-host --output-on-failure -R '^(remote|public_capture|vault|microlink|vpn_.*|transport|ram|persistence|network|network_config|wifi_dns|scan|pair_tool|pairing|herdr|herdr_ssh|gateway|gateway_stream|catalog|sessions|hermes_ssh|desk|desk_hosts|desk_herdr|desk_hermes|voice|transcribe|models|codex|codex_policy|desk_codex)$' --no-tests=error
+ctest --test-dir build-host --output-on-failure -R '^(remote|public_capture|vault|microlink|vpn_.*|transport|ram|persistence|network|network_config|wifi_dns|scan|pair_tool|pairing|herdr|herdr_ssh|gateway|gateway_stream|catalog|sessions|hermes_ssh|desk|desk_hosts|desk_vpn|desk_herdr|desk_hermes|voice|transcribe|models|codex|codex_policy|desk_codex)$' --no-tests=error
 ```
 
 ## Source map
@@ -759,11 +807,13 @@ device- or service-qualified. A phone may not share its VPN with hotspot clients
    link probe. Resolve the redistribution hold before release.
 2. **Vault and lock:** Stage B exercises identity lifetime,
    teardown and explicit resume offline. Confirm these on hardware before use.
-3. **Tunnel-bound SSH, TLS clock and least privilege:** [Stage C](#microlink-stage-c)
+3. **Tunnel-bound SSH, TLS clock and least privilege:** Stage C
    exercises these controls offline. Actual routing, certificate handling on the
    board and effective live grants remain unqualified.
-4. **Private QR UI:** Review enrollment fields and consent, and keep QR
-   frames and sensitive enrollment data out of capture, logs and shared storage.
+4. **Private QR UI:** [Stage D](#microlink-stage-d) adds browser approval,
+   connection management and explicit pinned peer selection to a separate
+   development build. Verify the private display boundary on the device before
+   any real enrollment.
 5. **Resources and direct/relay:** Measure memory, latency and power on
    hardware; separately qualify direct and relayed connectivity and failure
    behavior.

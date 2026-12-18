@@ -11,6 +11,9 @@ typedef struct {
     uint32_t peer;
     uint16_t port;
     uint8_t pin[32];
+#ifdef AGENT_REMOTE_MICROLINK_LIVE
+    uint8_t node_key[32];
+#endif
 } vpn_permit_t;
 
 typedef struct vpn_network {

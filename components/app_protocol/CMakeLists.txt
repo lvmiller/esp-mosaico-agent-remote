@@ -5,3 +5,7 @@ idf_component_register(SRCS "remote.c" "herdr.c" "herdr_ssh.c" "rpc_json.c"
     INCLUDE_DIRS "include"
     REQUIRES app_ssh app_vault app_voice app_scan
     PRIV_REQUIRES mbedtls lwip)
+idf_build_get_property(ml_live AGENT_REMOTE_MICROLINK_LIVE)
+if(ml_live)
+    target_sources(${COMPONENT_LIB} PRIVATE "desk_vpn.c")
+endif()

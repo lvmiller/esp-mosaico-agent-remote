@@ -33,3 +33,8 @@ Lock during an attempt dismisses its result; it cannot undo an already submitted
 write. Diagnostic builds have no unlock controls. After five minutes without
 input the display turns off, even when already locked. The first tap or AI
 press wakes only the lock screen. Manual lock closes SSH and Wi-Fi.
+
+Only the [interactive development image](../../README.md#microlink-stage-d)
+adds **Hosts → Tailscale**. Its login QR is private, unlike the SSH public key.
+Back or lock removes it. A phone browser handles approval. The native `login`
+scenario uses a nonfunctional code, not a real authorization URL.

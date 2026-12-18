@@ -70,6 +70,10 @@ static bool rendered(dashboard_t *d)
     esp_gsp_update_release(d->receipt);
     d->receipt = NULL;
     if (status.result == ESP_GSP_UPDATE_COMPLETE) {
+#ifdef AGENT_REMOTE_MICROLINK_LIVE
+        if (d->qr_token && d->qr_token == d->panel.token && d->port->login_presented && login_visible(d))
+            d->port->login_presented(d->panel.qr_id);
+#endif
         if (d->arm_review) {
             d->nav.ready_at = d->state.now + 350;
             d->arm_review = false;
@@ -157,6 +161,9 @@ static void post(dashboard_t *d, panel_key_t key, unsigned value)
     if (!d->panel.token || d->posted) return;
     panel_input_t cmd = {.epoch=d->panel.epoch, .token=d->panel.token, .key=key, .value=value};
     if (key == PANEL_TEXT || key == PANEL_DICTATE) strcpy(cmd.text, d->nav.action.text);
+#ifdef AGENT_REMOTE_MICROLINK_LIVE
+    if (key == PANEL_PRIMARY && d->panel.login_confirm && d->port->login_arm) d->port->login_arm();
+#endif
     d->posted = d->port->post(&cmd);
     remote_clear(&cmd, sizeof(cmd));
     if (!d->posted) d->nav.message = "Busy. Try again.";
@@ -393,15 +400,20 @@ static void input(dashboard_t *d, unsigned id, unsigned arg, remote_button_t but
         paint(d);
         return;
     }
+    bool leave = button == INPUT_HOME || button == INPUT_BACK || id == A(CANCEL) || id == A(BACK);
+#ifdef AGENT_REMOTE_MICROLINK_LIVE
+    bool dismiss_login = (leave && (d->panel.login_pending || (d->panel.login_confirm && d->posted))) ||
+                         (id == A(PRIMARY) && d->panel.login_pending && *d->panel.primary);
+    if (dismiss_login && d->port->login_cancel) d->port->login_cancel();
+#endif
     if (d->locking || d->posted || d->state.outcome == REMOTE_SENDING) return;
     bool ready = rendered(d);
     // Characters (including delete and OK) arrive faster than presentation
     // receipts. Coalesce redraws, never keystrokes. Only an active editor
     // accepts keys; a newly opened review must be painted before acting.
     // A pending repaint must not swallow Hide or keep the camera running.
-    bool leave = button == INPUT_HOME || button == INPUT_BACK || id == A(CANCEL);
     bool dismiss = d->nav.view == UNLOCK && (id == A(HIDE_PASSWORD) || leave);
-    bool cancel_scan = d->panel.kind == PANEL_SCAN && (id == A(BACK) || leave);
+    bool cancel_scan = (d->panel.kind == PANEL_SCAN || d->panel.kind == PANEL_LOGIN_QR) && leave;
     if ((!ready || d->dirty) && id != A(KEYS_KEY) && !dismiss && !cancel_scan) return;
     view_t previous = d->nav.view;
     if (d->port->panel && d->state.lock == REMOTE_OPEN) live_input(d, id, arg, button);
@@ -452,7 +464,14 @@ static void service(esp_gsp_handle_t ui, void *ctx)
     (void)ui;
     dashboard_t *d = ctx;
     bool changed = tick(d);
-    if (!changed && !rendered(d) && !d->retry) return;
+#ifdef AGENT_REMOTE_MICROLINK_LIVE
+    // Never leave an expired or withdrawn code on the panel waiting for a
+    // network worker, a free mailbox, or an earlier presentation receipt.
+    if (d->qr_token && d->panel.kind == PANEL_LOGIN_QR && !login_visible(d)) changed = true;
+#endif
+    // Read the physical veto before acknowledging a pending login frame.
+    bool pending = d->panel.login_pending || (d->panel.login_confirm && d->posted);
+    if (!pending && !changed && !rendered(d) && !d->retry) return;
     if (d->nav.reveal_until && d->state.now >= d->nav.reveal_until) {
         d->nav.reveal_until = 0;
         changed = true;
@@ -464,6 +483,7 @@ static void service(esp_gsp_handle_t ui, void *ctx)
             return;
         }
     }
+    if (pending && !changed && !rendered(d) && !d->retry) return;
     if (d->retry_off_ms && d->state.now >= d->retry_off_ms) {
         d->retry_off_ms = 0;
         d->port->display_power(false);
@@ -553,7 +573,7 @@ esp_gsp_err_t app_remote_destroy(app_remote_handle_t *handle)
         d->nav.reveal_until = 0;
         err = unlock_preview(d, false);
     }
-    if (err == ESP_GSP_OK) err = public_qr(d, false);
+    if (err == ESP_GSP_OK) err = dashboard_qr(d, false);
     if (err == ESP_GSP_OK) err = viewfinder_stop(d);
     // A queued canvas stop must finish before its draw context can be freed.
     // The portable simulator stops synchronously, after dispatch has ended.

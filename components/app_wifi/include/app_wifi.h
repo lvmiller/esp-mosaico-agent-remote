@@ -17,4 +17,8 @@ esp_err_t app_wifi_resolve(const char *name, uint32_t *ticket, char peer[16]);
 void app_wifi_cancel_resolve(uint32_t ticket);
 // Changes on association, lease replacement, or radio teardown.
 uint32_t app_wifi_generation(void);
+#ifdef AGENT_REMOTE_MICROLINK_LIVE
+// Poll the protected station and DHCP lease without assuming a local peer.
+esp_err_t app_wifi_ready(void);
+#endif
 esp_err_t app_wifi_stop(void);

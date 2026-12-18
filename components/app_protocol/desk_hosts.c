@@ -276,6 +276,14 @@ void desk_host_input(desk_t *d,const panel_input_t *in)
         case CONNECT:
             if (first) {
                 desk_connect(d);
+#ifdef AGENT_REMOTE_MICROLINK_LIVE
+                if (v->vpn.peer.ticket) {
+                    const char *error=s->links[v->service] ? NULL : s->status[v->service];
+                    desk_vpn_status(d);
+                    v->error=error;
+                    break;
+                }
+#endif
                 remote_clear(&v->policy,sizeof(v->policy));
                 v->route=v->service==CODEX ? LIST : SERVICES;
             } else if (v->service==CORE) {
@@ -329,6 +337,12 @@ void desk_host_panel(desk_t *d,panel_t *o)
                  s->status[CODEX] ? s->status[CODEX] : "Offline");
         if (v->route==HOST) {
             if (*s->label) strcpy(o->primary,"Services");
+#ifdef AGENT_REMOTE_MICROLINK_LIVE
+            if (desk_vpn_address(s->meta.address)) {
+                if (d->vpn) strcpy(o->primary,"Tailscale");
+                else *o->primary=0;
+            }
+#endif
             strcpy(o->secondary,"Public key");
         } else {
             strcpy(o->primary,"Herdr"); strcpy(o->secondary,"Hermes");
@@ -409,7 +423,20 @@ void desk_host_panel(desk_t *d,panel_t *o)
             strcpy(o->secondary,s->status[HERMES] && !strcmp(s->status[HERMES],"Gateway absent") ?
                    (p->allow_start ? "Attach only" : "Allow start") : "Set preset");
         }
-        strcpy(o->foot,"Uses saved Wi-Fi and pinned SSH"); break;
+        strcpy(o->foot,"Uses saved Wi-Fi and pinned SSH");
+#ifdef AGENT_REMOTE_MICROLINK_LIVE
+        if (v->vpn.peer.ticket) {
+            strcpy(o->foot,"Tailscale / pinned SSH");
+            if (!desk_vpn_valid(d,v->slot,&v->vpn) || d->vpn_link || desk_connected(s)) {
+                *o->primary=*o->secondary=0;
+                strcpy(o->foot,"Peer or saved SSH record changed");
+            }
+        } else if (desk_vpn_address(s->meta.address)) {
+            *o->primary=0;
+            strcpy(o->foot,"Use Hosts / Tailscale for this address");
+        }
+#endif
+        break;
     default:
         o->kind=PANEL_INPUT;
         strcpy(o->subject,prompts[v->route][0]);

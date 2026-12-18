@@ -38,12 +38,20 @@ typedef struct app_remote {
     int battery;
     uint64_t painted_ms, retry_off_ms;
     uint64_t qr_token;
+#ifdef AGENT_REMOTE_MICROLINK_LIVE
+    uint8_t qr[530];
+    unsigned qr_scale, qr_inset;
+#else
     uint8_t qr[173];
+#endif
     bool retry, blanked, locking, dirty, wake_required, preview_active, viewfinder_active;
 } dashboard_t;
 
 // Render on the GSP dispatcher only. The initial scene contains no private pixels.
 esp_gsp_err_t dashboard_render(dashboard_t *d);
 esp_gsp_err_t unlock_preview(dashboard_t *d, bool visible);
-esp_gsp_err_t public_qr(dashboard_t *d, bool visible);
+esp_gsp_err_t dashboard_qr(dashboard_t *d, bool visible);
+#ifdef AGENT_REMOTE_MICROLINK_LIVE
+bool login_visible(const dashboard_t *d);
+#endif
 esp_gsp_err_t viewfinder_stop(dashboard_t *d);

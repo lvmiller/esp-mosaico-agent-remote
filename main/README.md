@@ -7,6 +7,9 @@ private screen; production builds omit it. Neither profile registers remote touc
 network access or enrolls keys at boot.
 The separate opt-in RAM test build starts its test worker after the controller.
 Only that build links `tests/ram` and registers the read-only result RPC.
+The separately opted-in interactive MicroLink image adds Tailscale under Hosts.
+Unlock alone never starts it. The ordinary images and offline probe have no
+Tailscale login controls. See the [image and trust boundaries](../README.md#microlink-stage-d).
 
 Private dependencies: `app_display`, `app_remote`, `app_ssh`, `app_vault`, Iris,
 Recovery, bundle loading, NVS, logging and (development only) the GSP screen
