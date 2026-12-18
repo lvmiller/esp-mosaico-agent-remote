@@ -24,10 +24,12 @@ typedef struct {
 // Dashboard endpoint syntax, excluding legacy IPv6. Does not resolve names.
 bool app_vault_address_valid(const char *address);
 
-typedef enum { APP_VAULT_A, APP_VAULT_B, APP_VAULT_CURRENT } app_vault_block_t;
+typedef enum {
+    APP_VAULT_A, APP_VAULT_B, APP_VAULT_CURRENT, APP_VAULT_VPN, APP_VAULT_BLOCKS
+} app_vault_block_t;
 
 // Exact-size reads; MISSING means absent, not malformed. Save must atomically
-// replace CURRENT and commit before returning. Only ciphertext and selectors cross this boundary.
+// replace CURRENT or VPN and commit before returning. Only ciphertext and selectors cross this boundary.
 typedef struct {
     app_vault_result_t (*load)(app_vault_block_t block, void *data, size_t size);
     app_vault_result_t (*save)(app_vault_block_t block, const void *data, size_t size);

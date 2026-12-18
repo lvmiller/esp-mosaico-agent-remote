@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "app_vault.h"
 #include "vault_kdf.h"
+#ifdef AGENT_REMOTE_MICROLINK
+#include "vault_vpn.h"
+#endif
 
 #include <arpa/inet.h>
 #include <psa/crypto.h>
@@ -89,6 +92,95 @@ static app_vault_result_t decrypt_result(psa_status_t status, size_t actual, siz
     if (status == PSA_ERROR_INVALID_SIGNATURE) return APP_VAULT_AUTH;
     return status == PSA_SUCCESS && actual == expected ? APP_VAULT_OK : APP_VAULT_CRYPTO;
 }
+
+#ifdef AGENT_REMOTE_MICROLINK
+// Separate AEAD domain under the random data key, not the passphrase key.
+// A v1 SSH snapshot can neither supply nor overwrite this fixed-size record.
+static const uint8_t vpn_domain[] = {'A', 'R', 'V', '-', 'V', 'P', 'N', 1};
+typedef struct {
+    uint8_t present;
+    vpn_keys_t keys;
+} vpn_record_t;
+
+typedef struct {
+    uint8_t nonce[NONCE];
+    uint8_t sealed[sizeof(vpn_record_t) + TAG];
+} vpn_blob_t;
+
+_Static_assert(sizeof(vpn_blob_t) == 125, "VPN identity layout changed");
+
+static app_vault_result_t vpn_decrypt(app_vault_t *v, const vpn_blob_t *blob, vpn_record_t *record)
+{
+    size_t n = 0;
+    psa_status_t status = psa_aead_decrypt(v->key, PSA_ALG_GCM, blob->nonce, NONCE,
+                                           vpn_domain, sizeof(vpn_domain), blob->sealed, sizeof(blob->sealed),
+                                           (uint8_t *)record, sizeof(*record), &n);
+    app_vault_result_t rc = decrypt_result(status, n, sizeof(*record));
+    if (rc == APP_VAULT_OK && record->present > 1) return APP_VAULT_AUTH;
+    return rc;
+}
+
+app_vault_result_t app_vault_vpn_save(app_vault_t *v, const vpn_keys_t *keys)
+{
+    if (!v) return APP_VAULT_INVALID;
+    vpn_record_t record = {.present = keys != NULL};
+    if (keys) record.keys = *keys;
+    vpn_blob_t blob, readback;
+    size_t n = 0;
+    bool ok = psa_generate_random(blob.nonce, NONCE) == PSA_SUCCESS &&
+              psa_aead_encrypt(v->key, PSA_ALG_GCM, blob.nonce, NONCE, vpn_domain, sizeof(vpn_domain),
+                               (const uint8_t *)&record, sizeof(record), blob.sealed, sizeof(blob.sealed),
+                               &n) == PSA_SUCCESS && n == sizeof(blob.sealed);
+    wipe(&record, sizeof(record));
+    if (!ok) return APP_VAULT_CRYPTO;
+    app_vault_result_t rc = v->store.save(APP_VAULT_VPN, &blob, sizeof(blob));
+    if (rc != APP_VAULT_OK) return rc;
+    rc = v->store.load(APP_VAULT_VPN, &readback, sizeof(readback));
+    if (rc != APP_VAULT_OK || memcmp(&blob, &readback, sizeof(blob))) return APP_VAULT_IO;
+    rc = vpn_decrypt(v, &readback, &record);
+    wipe(&record, sizeof(record));
+    return rc;
+}
+
+app_vault_result_t app_vault_vpn_take(app_vault_t *v, bool enroll, vpn_keys_t *out)
+{
+    if (!out) return APP_VAULT_INVALID;
+    wipe(out, sizeof(*out));
+    if (!v) return APP_VAULT_INVALID;
+    vpn_blob_t blob;
+    vpn_record_t record = {0};
+    app_vault_result_t rc = v->store.load(APP_VAULT_VPN, &blob, sizeof(blob));
+    if (rc == APP_VAULT_OK) {
+        rc = vpn_decrypt(v, &blob, &record);
+        if (rc != APP_VAULT_OK) goto done;
+    } else if (rc != APP_VAULT_MISSING) {
+        goto done;
+    }
+
+    if (record.present) {
+        // Leave no resumable identity behind if power fails or a later
+        // revocation arrives when storage is already full.
+        rc = enroll ? APP_VAULT_EXISTS : app_vault_vpn_save(v, NULL);
+    } else if (enroll) {
+        if (psa_generate_random((uint8_t *)&record.keys, sizeof(record.keys)) != PSA_SUCCESS) {
+            rc = APP_VAULT_CRYPTO;
+            goto done;
+        }
+        for (unsigned i = 0; i < 3; ++i) {
+            uint8_t *key = record.keys.private_key[i];
+            key[0] &= 248;
+            key[31] = (key[31] & 127) | 64;
+        }
+        rc = APP_VAULT_OK;
+    } else {
+        rc = APP_VAULT_MISSING;
+    }
+    if (rc == APP_VAULT_OK) *out = record.keys;
+done:
+    wipe(&record, sizeof(record));
+    return rc;
+}
+#endif
 
 static app_vault_result_t vault_key(app_vault_t *v, envelope_t *env, bool create,
                                     const char *pass, size_t len)

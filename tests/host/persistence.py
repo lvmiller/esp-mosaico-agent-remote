@@ -49,3 +49,10 @@ with tempfile.TemporaryDirectory() as tmp:
     if files != {p: p.read_bytes() for p in root.iterdir()}:
         raise RuntimeError("Verification or duplicate create changed persistent state")
     print("Fresh processes: committed state, rotation, forget, interrupted selector, rejection and tamper passed")
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    run("vpn-create", (0, ""))
+    run("vpn-resume", (0, ""))
+    run("vpn-empty", (0, ""))
+    print("Fresh processes: saved VPN identity resumed once; interrupted checkout requires reauthorization")

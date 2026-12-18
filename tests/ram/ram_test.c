@@ -44,7 +44,7 @@ static bool compatible_kdf(void)
 static struct {
     void *data;
     size_t size;
-} blocks[APP_VAULT_CURRENT + 1];
+} blocks[APP_VAULT_BLOCKS];
 
 static app_vault_result_t load(app_vault_block_t id, void *out, size_t size)
 {
@@ -161,7 +161,7 @@ done:
     for (size_t i = 0; i < sizeof(secret); ++i) ((volatile char *)secret)[i] = 0;
     app_ssh_clear_keypair(&pair);
     app_vault_close(&vault);
-    for (unsigned i = 0; i <= APP_VAULT_CURRENT; ++i) free(blocks[i].data);
+    for (unsigned i = 0; i < APP_VAULT_BLOCKS; ++i) free(blocks[i].data);
     memset(blocks, 0, sizeof(blocks));
     return failure;
 }

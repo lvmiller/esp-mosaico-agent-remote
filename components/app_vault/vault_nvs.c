@@ -11,11 +11,15 @@ _Static_assert(sizeof(app_vault_nvs_name) == NVS_NS_NAME_MAX_SIZE, "Invalid test
 #endif
 
 static const char *const names[] = {
-    [APP_VAULT_A] = "snapshot_a", [APP_VAULT_B] = "snapshot_b", [APP_VAULT_CURRENT] = "active"
+    [APP_VAULT_A] = "snapshot_a", [APP_VAULT_B] = "snapshot_b", [APP_VAULT_CURRENT] = "active",
+#ifdef AGENT_REMOTE_MICROLINK
+    [APP_VAULT_VPN] = "vpn_identity",
+#endif
 };
 
 static app_vault_result_t load(app_vault_block_t block, void *data, size_t size)
 {
+    if ((unsigned)block >= sizeof(names) / sizeof(names[0])) return APP_VAULT_INVALID;
     nvs_handle_t handle;
     esp_err_t err = nvs_open(VAULT_NAMESPACE, NVS_READONLY, &handle);
     size_t actual = size;
@@ -31,6 +35,7 @@ static app_vault_result_t load(app_vault_block_t block, void *data, size_t size)
 
 static app_vault_result_t save(app_vault_block_t block, const void *data, size_t size)
 {
+    if ((unsigned)block >= sizeof(names) / sizeof(names[0])) return APP_VAULT_INVALID;
     nvs_handle_t handle;
     esp_err_t err = nvs_open(VAULT_NAMESPACE, NVS_READWRITE, &handle);
     if (err == ESP_OK) {

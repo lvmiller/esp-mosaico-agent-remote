@@ -105,6 +105,12 @@ static atomic_uint counters;
 static unsigned previous_counts;
 static unsigned published_counts;
 static atomic_bool shutdown_failed;
+#ifdef AGENT_REMOTE_MICROLINK
+#include "vpn_session.h"
+extern const vpn_driver_t vpn_device;
+static vpn_session_t vpn;
+static atomic_int vpn_shutdown;
+#endif
 
 static bool start_wifi(void)
 {
@@ -135,6 +141,11 @@ static bool stop_wifi(void)
 
 static const char *shutdown_fault(void)
 {
+#ifdef AGENT_REMOTE_MICROLINK
+    int status = atomic_load(&vpn_shutdown);
+    if (status == VPN_DRAINING) return "VPN shutdown incomplete";
+    if (status == VPN_STORAGE) return "VPN storage uncertain";
+#endif
     if (app_scan_fault()) return "Camera stop failed";
     return atomic_load(&shutdown_failed) ? "Wi-Fi shutdown failed" : NULL;
 }
@@ -164,6 +175,10 @@ static remote_auth_t unlock(void)
             desk_set_scanner(desk, &camera);
         }
     } else if (!desk_resume(desk, vault, mail.epoch + 1, time_ms())) return AUTH_ERROR;
+#ifdef AGENT_REMOTE_MICROLINK
+    // Unlock attaches the owner only. No key access, login or resume here.
+    if (desk && !vpn_unlock(&vpn, vault, mail.epoch + 1, &vpn_device)) return AUTH_ERROR;
+#endif
     return desk ? AUTH_OK : AUTH_ERROR;
 }
 
@@ -201,6 +216,10 @@ static void pump(void)
 {
     int mode = atomic_load(&state);
     if (mode == HARD_LOCK || mode == IDLE_LOCK) {
+#ifdef AGENT_REMOTE_MICROLINK
+        vpn_status_t status = vpn_lock(&vpn);
+        atomic_store(&vpn_shutdown, status);
+#endif
         if (desk && mode == IDLE_LOCK) desk_idle(desk);
         else { desk_free(desk); desk = NULL; }
         app_vault_close(&vault);
@@ -213,6 +232,9 @@ static void pump(void)
         unsigned online = 0, attention = 0;
         if (desk) desk_counts(desk, &online, &attention);
         atomic_store(&counters, (online << 16) | attention);
+#ifdef AGENT_REMOTE_MICROLINK
+        if (status == VPN_DRAINING) return;
+#endif
         atomic_compare_exchange_strong(&state, &mode, FREE);
     } else if (mode == QUEUED && atomic_compare_exchange_strong(&state, &mode, BUSY)) {
         mail.result = unlock();
@@ -254,6 +276,9 @@ static void worker(void *ctx)
 #if !DIAGNOSTIC_IMAGE
         pump();
         if (desk) interval = atomic_load(&state) == ACTIVE ? 20 : 150;
+#ifdef AGENT_REMOTE_MICROLINK
+        if (atomic_load(&vpn_shutdown) == VPN_DRAINING) interval = 150;
+#endif
 #endif
         if (atomic_exchange(&pulse, false) && bsp_motor_set(true) == ESP_OK) {
             vTaskDelay(pdMS_TO_TICKS(65));
@@ -295,6 +320,9 @@ static remote_auth_t poll_auth(uint64_t epoch, remote_snapshot_t *snapshot)
 
 static void lock_device(bool hard)
 {
+#ifdef AGENT_REMOTE_MICROLINK
+    vpn_block(&vpn);
+#endif
     atomic_store(&button, INPUT_NONE);
     atomic_store(&pulse, false);
     if (!task) return;

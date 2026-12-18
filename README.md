@@ -21,7 +21,7 @@ production-grade credential holder or a remote-access gateway.
 | Live Herdr and Hermes | Isolated integration tests exercise the protocol and authorization paths described below. Live device connection was blocked because the S31 and computers had no shared on-link IPv4 network. | Real session discovery and control on S31 are not qualified. |
 | Model discovery | Profile discovery on capability refusal is read-only. One-shot **Ask a model** is disabled; no fallback route is used. | Provider calls and billing behavior still need device qualification. |
 | Other device behavior | The intended operation and test procedures below document the current build. | Dictation, battery behavior, lock behavior and service qualification still need device work. |
-| Recovery and networking | Retained Vibe Mode 0.5.0 provides a USB recovery path on the lab configuration described below. | No privileged deployment or shipped private-network transport. [MicroLink Stage A](#microlink-stage-a) is an opt-in link check, not a running VPN. |
+| Recovery and networking | Retained Vibe Mode 0.5.0 provides a USB recovery path on the lab configuration described below. | No privileged deployment or shipped private-network transport. [MicroLink Stage B](#microlink-stage-b) is an offline vault and lifecycle probe, not a running VPN. |
 
 ## Device operation
 
@@ -173,13 +173,43 @@ and contains `agent_remote-system-update.irisfw`. The bundle release and device
 app version end in `-production` or `-development`. Check this suffix, not the
 generic Iris capability list, before installing or connecting to a device.
 
-### MicroLink Stage A
+### MicroLink Stage B
 
-This is a **local compile/link check only**. Do not flash or distribute the probe.
-It retains the client lifecycle, login URL, resolution and TCP symbols at final
-link without calling them. It adds no client startup, key provisioning, tunnel,
-listener, routing change or UI. Ordinary development and production builds
-need no MicroLink files. Use the pinned ESP-IDF workspace above with its Python
+This is an **offline development probe**. Do not flash or distribute it.
+No login button, actual enrollment, automatic reconnect, tunnel, listener or
+routing change is enabled. The Stage A client symbols stay linked for compatibility;
+a call from the application to `microlink_start` fails to link. Ordinary development
+and production builds need no MicroLink files and do not read or write the VPN record.
+
+The [session controller](tests/microlink/vpn_session.c) separates explicit
+enrollment from resuming a saved identity. Unlock does neither. A new login
+cannot replace a saved identity until an explicit local **Forget**. Only a
+positive authorization for the current attempt grants access. Rejection blocks
+reuse but is not confirmation of remote revocation. **Logout** ends a local
+session; **Forget** writes an authenticated empty record. Neither removes a
+device from the tailnet admin console.
+
+- The vault encrypts the machine, WireGuard and DISCO private keys together
+  under the unlocked data key with a separate AES-GCM domain and fresh nonce.
+  The eight SSH slots and v1 snapshots are unchanged. Peers stay in RAM.
+  The only direct MicroLink flash access allowed by the verifier is the
+  pinned WireGuard provider's 64-bit handshake timestamp (`ml_wg/ts_floor`).
+  It prevents replay after reboot; it is not a peer, a key or trusted TLS time.
+- Before resume, the vault verifies an empty replacement on disk. Only an
+  authorized session that stops cleanly on lock or logout saves the keys back.
+  A crash, interrupted login, revocation or stop timeout requires fresh
+  authorization. An uncertain write is not proof of deletion. Explicit Forget
+  can replace damaged VPN data without touching SSH. After a power loss an old
+  authenticated record may survive a failed write; there is no anti-rollback
+  or physical erase guarantee.
+- Idle and hard lock immediately deny admission. A failed stop isolates the
+  client for retry, without a vault handle. A denial during shutdown vetoes
+  saving the identity even when its notification is still queued. A storage
+  fault stays visible across repeated locks. Destruction and key erasure wait
+  for a successful stop. Host tests drive authorization and delayed shutdown
+  events; they do not prove service-side behavior or hardware shutdown timing.
+
+Use a fresh build directory after Stage A. Use the pinned ESP-IDF workspace above with its Python
 environment (including PyYAML), `curl` and the regular managed dependency cache:
 
 ```sh
@@ -236,9 +266,10 @@ even if an upstream host merely repacks an archive.
   not the plain `v1.7.19` tag. Both compiled sources and their two headers
   match that gitlink's blobs. WireGuard and its reference crypto are bundled
   in MicroLink; no floating dependency checkout is needed.
-- Only the two failing copies in `ml_peer_nvs.c` and `ml_wg_mgr.c` change.
-  [The helper](tests/microlink/ml_hostname.h) reads at most 6 or 63 bytes
-  from a 64-byte source, terminates the destination and clears any stale tail.
+- The port removes the plaintext key loader, reset and peer cache, imports
+  borrowed keys during initialization, derives public keys with the pinned
+  implementation and clears the client before free. The remaining hostname
+  [copy](tests/microlink/ml_hostname.h) is bounded and clears any stale tail.
   No target diagnostic is relaxed by this port.
 - **Redistribution hold:** retain the [additional notices](tests/microlink/NOTICE.txt)
   with the base firmware notices. Preserve MIT permissions and copyrights,
@@ -578,7 +609,7 @@ With the pinned ESP-IDF active and libssh, CMake and AsyncSSH installed:
 ```sh
 cmake -S tests/host -B build-host -DCMAKE_BUILD_TYPE=Release
 cmake --build build-host
-ctest --test-dir build-host --output-on-failure -R '^(remote|public_capture|vault|transport|ram|persistence|network|network_config|wifi_dns|scan|pair_tool|pairing|herdr|herdr_ssh|gateway|gateway_stream|catalog|sessions|hermes_ssh|desk|desk_hosts|desk_herdr|desk_hermes|voice|transcribe|models|codex|codex_policy|desk_codex)$' --no-tests=error
+ctest --test-dir build-host --output-on-failure -R '^(remote|public_capture|vault|microlink|transport|ram|persistence|network|network_config|wifi_dns|scan|pair_tool|pairing|herdr|herdr_ssh|gateway|gateway_stream|catalog|sessions|hermes_ssh|desk|desk_hosts|desk_herdr|desk_hermes|voice|transcribe|models|codex|codex_policy|desk_codex)$' --no-tests=error
 ```
 
 ## Source map
@@ -673,10 +704,10 @@ with the matching single-slot application backup.
 **Private networking has six ordered gates.** MicroLink is not shipped or
 device- or service-qualified. A phone may not share its VPN with hotspot clients.
 
-1. **Port and provenance:** [Stage A](#microlink-stage-a) is the repeatable,
-   development-only link probe. Resolve the redistribution hold before release.
-2. **Vault and lock:** Keep private-network credentials in the vault and
-   validate their lifetime, teardown and reconnect behavior across locks.
+1. **Port and provenance:** Stage A established the repeatable development-only
+   link probe. Resolve the redistribution hold before release.
+2. **Vault and lock:** [Stage B](#microlink-stage-b) exercises identity lifetime,
+   teardown and explicit resume offline. Confirm these on hardware before use.
 3. **Tunnel-bound SSH, TLS clock and least privilege:** Bind the private
    transport to the intended tunnel without an unintended fallback. Establish
    a trustworthy time basis for TLS validation and restrict enrolled accounts

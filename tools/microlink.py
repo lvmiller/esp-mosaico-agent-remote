@@ -55,6 +55,54 @@ def replace_once(data, old, new):
     return data.replace(old, new)
 
 
+def replace_span(data, first, following, replacement=b''):
+    """Replace a section of the already digest-checked CRLF source, excluding following."""
+    if data.count(first) != 1 or data.count(following) != 1 or data.index(first) >= data.index(following):
+        raise SystemExit(f'Unexpected MicroLink section: {first!r}')
+    return data[:data.index(first)] + replacement + data[data.index(following):]
+
+
+def vault_port(ml):
+    # No fallback provider: init must borrow an identity from the vault worker.
+    header = replace_span(ml['include/microlink.h'], b'/**\r\n * @brief Factory reset',
+                          b'/**\r\n * @brief Initialize MicroLink')
+    ml['include/microlink.h'] = replace_once(header, b'} microlink_config_t;',
+        b'    const uint8_t (*vault_keys)[32]; /* init only; machine, WG, DISCO */\r\n} microlink_config_t;')
+    client = replace_span(ml['src/microlink.c'], b'/* NVS keys */', b'static void *cjson_psram_malloc',
+                          b'#include "crypto.h"\r\n\r\n')
+    client = replace_span(client, b' * Factory Reset\r\n', b' * Task Lifecycle\r\n')
+    client = replace_span(client, b'/* Contexts allocated and not yet freed', b'uint32_t ml_tasks_alive(')
+    client = replace_span(client, b'    /* Clear keys from memory */', b'    ESP_LOGI(TAG, "Destroyed");',
+                          b'    crypto_zero(ml, sizeof(*ml));\r\n    free(ml);\r\n')
+    client = replace_once(client, b'    if (!config) {',
+                          b'    if (!config || !config->vault_keys || config->auth_key) {')
+    client = replace_once(client, b'    ml->config = *config;',
+                          b'    ml->config = *config;\r\n    ml->config.vault_keys = NULL;')
+    imports = []
+    for index, key in enumerate(('machine', 'wg', 'disco')):
+        imports.append(f'    memcpy(ml->{key}_private_key, config->vault_keys[{index}], 32);')
+        imports.append(f'    if (x25519_base(ml->{key}_public_key, ml->{key}_private_key, 1) != 0) {{')
+        imports.extend(('        crypto_zero(ml, sizeof(*ml));', '        free(ml);', '        return NULL;', '    }'))
+    ml['src/microlink.c'] = replace_span(client, b'    /* Apply Kconfig priority peer',
+                                         b'    /* Create event group */', ('\r\n'.join(imports) + '\r\n\r\n').encode())
+
+    # Keep the live WireGuard table and endpoint updates. Do not build a flash
+    # cache, restore peers before registration, or write on peer changes.
+    del ml['src/ml_peer_nvs.c']
+    ml['CMakeLists.txt'] = replace_once(ml['CMakeLists.txt'], b'    "src/ml_peer_nvs.c"\r\n', b'')
+    wg = ml['src/ml_wg_mgr.c']
+    wg = replace_span(wg, b'            if (merge_endpoints(e, update)) persist = true;',
+                      b'            ESP_LOGD(TAG, "Refreshed peer', b'            merge_endpoints(e, update);\r\n')
+    wg = replace_once(wg, b'            bool persist = false;\r\n', b'')
+    wg = wg.replace(b'                persist = true;\r\n', b'')
+    wg = replace_span(wg, b'    /* Persist to NVS for fast boot', b'    /* Send CallMeMaybe to trigger')
+    wg = replace_once(wg, b'    ml_peer_nvs_remove(p->public_key);\r\n', b'')
+    wg = replace_span(wg, b'    /* One flash write for everything', b'    while (xQueueReceive(ml->peer_update_queue,')
+    wg = replace_once(wg, b'    ml_peer_nvs_batch_end();\r\n', b'')
+    ml['src/ml_wg_mgr.c'] = replace_span(wg, b'    /* Load cached peers from NVS',
+                                          b'    /* Wait for registration OR shutdown')
+
+
 def port_sources(archives, fetch):
     with archive(archives / 'microlink.zip', fetch) as package, archive(archives / 'upstream.zip', fetch) as upstream:
         ml = files(package, 'microlink/')
@@ -71,20 +119,18 @@ def port_sources(archives, fetch):
     with archive(archives / 'cjson.zip', fetch) as package:
         cjson = files(package, '')
 
-    # Keep the rest of the pinned files byte-identical, including their CRLF endings.
+    vault_port(ml)
     ml['src/ml_hostname.h'] = (PORT / 'ml_hostname.h').read_bytes()
-    for name, dest, src in [('src/ml_peer_nvs.c', 'entry.hostname_short', 'peer->hostname'),
-                            ('src/ml_wg_mgr.c', 'p->hostname', 'update->hostname')]:
-        data = replace_once(ml[name], b'#include <string.h>', b'#include <string.h>\r\n#include "ml_hostname.h"')
-        old = f'strncpy({dest}, {src}, sizeof({dest}) - 1);'
-        if name == 'src/ml_wg_mgr.c':
-            old += "\r\n    p->hostname[sizeof(p->hostname) - 1] = '\\0';"
-        ml[name] = replace_once(data, old.encode(), f'ml_copy_hostname({dest}, sizeof({dest}), {src});'.encode())
+    wg = replace_once(ml['src/ml_wg_mgr.c'], b'#include <string.h>', b'#include <string.h>\r\n#include "ml_hostname.h"')
+    ml['src/ml_wg_mgr.c'] = replace_once(wg,
+        b"strncpy(p->hostname, update->hostname, sizeof(p->hostname) - 1);\r\n"
+        b"    p->hostname[sizeof(p->hostname) - 1] = '\\0';",
+        b'ml_copy_hostname(p->hostname, sizeof(p->hostname), update->hostname);')
 
     staged = {f'components/microlink/{name}': data for name, data in ml.items()}
     staged.update({f'components/espressif__cjson/{name}': data for name, data in cjson.items()})
     staged.update({f'test/host/{name}': data for name, data in tests.items()})
-    for name in ('CMakeLists.txt', 'idf_component.yml'):
+    for name in ('CMakeLists.txt', 'idf_component.yml', 'vpn_session.h', 'vpn_session.c', 'vpn_device.c'):
         staged[f'components/microlink_port/{name}'] = (PORT / name).read_bytes()
     # A new component manifest makes the IDF solver re-resolve even unrelated packages.
     constraints = [f"{name}=={item['version']}\n" for name, item in locked().items()

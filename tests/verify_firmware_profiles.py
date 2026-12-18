@@ -22,6 +22,25 @@ def require(condition, message):
         raise SystemExit(message)
 
 
+def verify_vpn_storage(build):
+    # WireGuard's TAI64N replay floor must survive reboot. Pin the exact
+    # reviewed provider AND its imports, not a blanket NVS exception.
+    platform = build / "stage-a/components/microlink/components/wireguard_lwip/src/wireguard-platform-esp32.c"
+    require(hashlib.sha256(platform.read_bytes()).hexdigest() ==
+            "60fc8a6ca220b0c50273798e8f2c055ed2b1d6c2c6f837ad916a8933e72c8986",
+            "Review the WireGuard timestamp provider before changing it")
+    expected = {("microlink", "wireguard-platform-esp32.c.obj", "nvs_" + op)
+                for op in ("open", "get_u64", "set_u64", "commit", "close")}
+    actual = set()
+    for name in ("microlink", "microlink_port"):
+        archive = build / "esp-idf" / name / f"lib{name}.a"
+        imports = subprocess.check_output(["riscv32-esp-elf-nm", "-A", "-u", archive], text=True)
+        for line in imports.splitlines():
+            if line and line.split()[-1].startswith(("nvs_", "ml_peer_nvs_")):
+                actual.add((name, line.rsplit(":", 2)[-2], line.split()[-1]))
+    require(actual == expected, f"Unexpected MicroLink storage imports: {sorted(actual ^ expected)}")
+
+
 def verify(build, profile, *, ram_test=False, nvs_test=False, net_test=False, microlink=False):
     config = json.loads((build / "config/sdkconfig.json").read_text())
     for setting in ("TRANSPORT_USB", "DATA_LINK", "SYSTEM_INVENTORY", "OTA_DEFAULT_VIA_RECOVERY"):
@@ -52,17 +71,24 @@ def verify(build, profile, *, ram_test=False, nvs_test=False, net_test=False, mi
     nm = subprocess.check_output(["riscv32-esp-elf-nm", "--defined-only", elf], text=True)
     symbols = {line.split()[-1] for line in nm.splitlines() if line.strip()}
     client = {name for name in symbols if name.startswith("microlink_")}
+    lifecycle = {"vpn_begin", "vpn_result", "vpn_invalidate", "vpn_allowed", "vpn_unlock", "vpn_logout",
+                 "vpn_forget", "vpn_lock", "vpn_block", "vpn_device", "app_vault_vpn_take", "app_vault_vpn_save"}
+    require((b"vpn_identity\0" in app) == microlink, f"{profile}: wrong VPN storage boundary")
+    require(symbols & lifecycle == (lifecycle if microlink else set()), f"{profile}: wrong VPN lifecycle linkage")
     if microlink:
         api = {"microlink_" + entry for entry in (
             "init", "start", "stop", "destroy", "get_auth_url", "is_connected", "resolve",
             "tcp_connect", "tcp_send", "tcp_recv", "tcp_is_connected", "tcp_close")}
         require(profile == "development" and config["IDF_TARGET"] == "esp32s31" and api <= client,
                 f"Wrong MicroLink probe target or missing symbols: {api - client}")
+        require("__wrap_microlink_start" not in symbols, "Offline MicroLink start interlock bypassed")
+        verify_vpn_storage(build)
+        require(not any(s.startswith("ml_peer_nvs_") for s in symbols), "Persistent MicroLink peers")
         require(all(config.get("ML_" + key) for key in (
             "CTRL_TLS", "CTRL_TLS_VERIFY_CERT", "DERP_VERIFY_CERT", "PACKET_FILTER_ENFORCE", "LOG_LEVEL_DEFAULT"))
             and not any(config.get("ML_" + key) for key in (
                 "ENABLE_CONFIG_HTTPD", "ENABLE_CELLULAR", "SUBNET_ROUTER", "OTA_ROLLBACK",
-                "TAILSCALE_AUTH_KEY", "WIFI_PASSWORD", "WIFI_SSID")), "Unsafe MicroLink settings")
+                "TAILSCALE_AUTH_KEY", "WIFI_PASSWORD", "WIFI_SSID", "PRIORITY_PEER_IP")), "Unsafe MicroLink settings")
     else:
         require(not client and not any(key.startswith("ML_") for key in config),
                 f"{profile}: unexpected MicroLink component")
@@ -111,7 +137,7 @@ if __name__ == "__main__":
     parser.add_argument("--ram-test", type=Path, help="Separately built RAM-only development image")
     parser.add_argument("--nvs-test", type=Path, help="Separately built persistent test image")
     parser.add_argument("--net-test", type=Path, help="Private two-peer development image")
-    parser.add_argument("--microlink", type=Path, help="Offline Stage A development link probe")
+    parser.add_argument("--microlink", type=Path, help="Offline MicroLink vault and lifecycle probe")
     args = parser.parse_args()
     production = verify(args.production, "production")
     development = verify(args.development, "development")

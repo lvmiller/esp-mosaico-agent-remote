@@ -5,8 +5,8 @@
 
 // Only the physical flash boundary is substituted. Each test runs in a new process.
 static struct {
-    uint8_t bytes[3][8192];
-    size_t len[3];
+    uint8_t bytes[APP_VAULT_BLOCKS][8192];
+    size_t len[APP_VAULT_BLOCKS];
     enum { NONE, TORN, CORRUPT, INTERRUPT, FULL } fault;
 } storage;
 
@@ -37,7 +37,7 @@ static inline app_vault_store_t test_store(void)
 static inline bool storage_contains(const char *secret)
 {
     size_t n = strlen(secret);
-    for (int b = 0; b < 3; ++b) {
+    for (int b = 0; b < APP_VAULT_BLOCKS; ++b) {
         for (size_t i = 0; i + n <= storage.len[b]; ++i) {
             if (!memcmp(storage.bytes[b] + i, secret, n)) return true;
         }

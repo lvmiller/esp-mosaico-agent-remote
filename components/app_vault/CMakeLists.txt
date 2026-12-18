@@ -2,6 +2,11 @@ idf_component_register(SRCS "app_vault.c" "vault_kdf.c" "vault_nvs.c"
     INCLUDE_DIRS "include"
     PRIV_REQUIRES mbedtls nvs_flash lwip)
 
+idf_build_get_property(microlink AGENT_REMOTE_MICROLINK)
+if(microlink)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE AGENT_REMOTE_MICROLINK=1)
+endif()
+
 idf_build_get_property(nvs_test_id AGENT_REMOTE_NVS_TEST_ID)
 if(NOT "${nvs_test_id}" STREQUAL "")
     target_compile_definitions(${COMPONENT_LIB} PRIVATE AGENT_REMOTE_NVS_TEST_ID="${nvs_test_id}")

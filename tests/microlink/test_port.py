@@ -47,9 +47,9 @@ class TestPort(unittest.TestCase):
     def test_reconfigure_checks_the_actual_build_inputs(self):
         self.stage()
         self.stage()
-        source = self.output / 'components/microlink/src/ml_peer_nvs.c'
+        source = self.output / 'components/microlink_port/vpn_device.c'
         source.write_bytes(b'changed')
-        self.stage('ml_peer_nvs.c')
+        self.stage('vpn_device.c')
         self.assertEqual(source.read_bytes(), b'changed')
 
     def test_extra_component_input_is_rejected(self):

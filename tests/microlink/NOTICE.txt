@@ -1,4 +1,4 @@
-THIRD-PARTY NOTICES — ESP Mosaico MicroLink Stage A
+THIRD-PARTY NOTICES — ESP Mosaico MicroLink offline probe
 
 This file covers the additional MicroLink target components and their
 bundled code. It does not replace the notices for the base ESP-IDF firmware
@@ -13,11 +13,13 @@ Copyright (c) 2025-2026 Cameron Malone
 See the shared MIT license text below. Bundled code retains the notices
 listed separately in this file.
 
-ESP Mosaico Stage A changes to the MicroLink 2.3.0 source:
-  - src/ml_peer_nvs.c: changed the peer hostname copy for the persistent
-    cache to a bounded copy with explicit NUL termination.
-  - src/ml_wg_mgr.c: changed a peer hostname copy in the WireGuard manager
-    to a bounded copy with explicit NUL termination.
+ESP Mosaico changes to the MicroLink 2.3.0 source:
+  - include/microlink.h and src/microlink.c: replace plaintext key
+    provisioning, reset and settings overrides with borrowed vault keys;
+    derive public keys on init and securely erase the released context.
+  - CMakeLists.txt and src/ml_peer_nvs.c: exclude persistent peer storage.
+  - src/ml_wg_mgr.c: remove peer persistence and bound the peer hostname
+    copy with explicit NUL termination.
 
 src/ml_zerocopy.c was contributed by dj-oyu (https://github.com/dj-oyu/microlink)
 and adapted upstream for the MicroLink V2 task architecture.
