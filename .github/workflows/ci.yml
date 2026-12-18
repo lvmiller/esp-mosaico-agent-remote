@@ -1,0 +1,138 @@
+name: CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+    working-directory: agent_remote
+
+jobs:
+  host:
+    name: Host and MicroLink tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      IDF_PATH: ${{ github.workspace }}/esp-idf
+      UBSAN_OPTIONS: halt_on_error=1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: agent_remote
+          persist-credentials: false
+      # Only the host test dependencies from the pinned Vibe and IDF trees.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: esp-mosaico/esp-mosaico-utils
+          ref: 180e78f8b24cf1180232725e32ebeae0a4e99e80
+          path: esp-mosaico-vibe/submodule/esp-mosaico-utils
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: espressif/mbedtls
+          ref: ce3f3485a121c100f58f36d700cb35b060f6e866
+          path: esp-idf/components/mbedtls/mbedtls
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: espressif/esp-lwip
+          ref: c6f2f878e7b0f86033214b85547d579be43351e3
+          path: esp-idf/components/lwip/lwip
+          persist-credentials: false
+      - name: Install test dependencies and check the repository
+        run: |
+          python3 -m venv "$RUNNER_TEMP/host"
+          source "$RUNNER_TEMP/host/bin/activate"
+          echo "$VIRTUAL_ENV/bin" >> "$GITHUB_PATH"
+          python -m pip install asyncssh==2.24.2 segno==1.6.6 PyYAML==6.0.4 pre-commit-hooks==4.5.0
+          checker=../esp-mosaico-vibe/submodule/esp-mosaico-utils/mosaico-tools/tools/quality/check_project.py
+          python "$checker" artifacts
+          python "$checker" components
+          python "$checker" generated
+          git ls-files -z | xargs -0 detect-private-key
+          git ls-files -z | xargs -0 check-merge-conflict --assume-in-merge
+          git ls-files -z '*.yml' '*.yaml' dependencies.lock | xargs -0 check-yaml
+          git ls-files -z '*.json' | xargs -0 check-json
+      - name: Build the required libssh release outside the checkout
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 -o libssh.tar.xz https://www.libssh.org/files/0.12/libssh-0.12.2.tar.xz
+          echo '49560f677d96e3706a904ac2de1116e25f3680937d51e5c92198fcba4a1c1e9f  libssh.tar.xz' | sha256sum --check
+          tar -xf libssh.tar.xz
+          cmake -S libssh-0.12.2 -B libssh-build -GNinja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$PWD/libssh" -DCMAKE_INSTALL_LIBDIR=lib -DWITH_EXAMPLES=OFF -DWITH_GSSAPI=OFF
+          cmake --build libssh-build --parallel 4
+          cmake --install libssh-build
+          echo "PKG_CONFIG_PATH=$PWD/libssh/lib/pkgconfig" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$PWD/libssh/lib" >> "$GITHUB_ENV"
+      - name: Build and run portable host tests with isolated peers
+        run: |
+          cmake -S tests/host -B build-host -GNinja -DCMAKE_C_COMPILER=clang \
+            -DCMAKE_BUILD_TYPE=Release -DPython3_EXECUTABLE="$(command -v python)"
+          cmake --build build-host --parallel 4
+          ctest --test-dir build-host --output-on-failure --no-tests=error
+      - name: Verify pinned MicroLink sources and run sanitizer tests
+        run: |
+          python tools/microlink.py --fetch
+          python tests/microlink/test_port.py
+          port=build-microlink/stage-a
+          python tools/microlink.py --stage "$port"
+          cc -std=gnu11 -Wall -Wextra -Werror -fsanitize=address,undefined \
+            -I"$port/components/microlink/src" tests/microlink/test_hostname.c -o build-microlink/test_hostname
+          build-microlink/test_hostname
+          cmake -S "$port/test/host" -B build-ml-host -GNinja \
+            -DCJSON_DIR="$PWD/$port/components/espressif__cjson/cJSON" \
+            -DLWIP_INCLUDE_DIR="$IDF_PATH/components/lwip/lwip/src/include"
+          cmake --build build-ml-host --parallel 4 --target test_wg_filter test_filter test_noise_aead test_crypto_kat_O2 test_crypto_kat_Os
+          ctest --test-dir build-ml-host --output-on-failure --no-tests=error \
+            -R '^(wg_filter|packet_filter|noise_aead|crypto_kat_O2|crypto_kat_Os)$'
+
+  firmware:
+    name: ESP32-S31 firmware profiles
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: agent_remote
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: esp-mosaico/esp-mosaico-vibe
+          ref: ecaaed5d4f4e6f9767f5d0178b8c1a479f02e631
+          submodules: recursive
+          path: esp-mosaico-vibe
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: espressif/esp-idf
+          ref: 7b9cc1ac79f865983f59bb8ff3ff43eb74ff1dbe
+          submodules: recursive
+          path: esp-idf
+          persist-credentials: false
+      - name: Install the S31 toolchain and isolated Iris bundler
+        run: |
+          python3 -m venv "$RUNNER_TEMP/iris"
+          "$RUNNER_TEMP/iris/bin/python" -m pip install -r ../esp-mosaico-vibe/submodule/esp-mosaico-utils/ESP-Iris/components/esp_iris/tools/requirements.lock
+          (cd ../esp-idf && ./install.sh esp32s31)
+      - name: Package and verify all profiles without flashing or publishing
+        run: |
+          export ESP_IRIS_PYTHON="$RUNNER_TEMP/iris/bin/python"
+          source ../esp-idf/export.sh
+          idf.py -B build-production -DAGENT_REMOTE_PROFILE=production system-update-bundle
+          idf.py -B build-development -DAGENT_REMOTE_PROFILE=development system-update-bundle
+          python tools/microlink.py --fetch
+          idf.py -B build-microlink -DAGENT_REMOTE_PROFILE=development -DAGENT_REMOTE_MICROLINK=ON system-update-bundle
+          "$ESP_IRIS_PYTHON" tests/verify_firmware_profiles.py build-production build-development --microlink build-microlink
