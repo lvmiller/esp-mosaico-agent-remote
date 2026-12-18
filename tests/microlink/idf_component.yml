@@ -1,0 +1,7 @@
+dependencies:
+  camm2325/microlink:
+    version: "==2.3.0"
+    override_path: "../microlink"
+  espressif/cjson:
+    version: "==1.7.19~2"
+    override_path: "../espressif__cjson"

@@ -5,6 +5,11 @@ if(profile STREQUAL "development")
     list(APPEND private_components esp_mosaico_gsp_iris esp_display_present)
 endif()
 
+idf_build_get_property(microlink AGENT_REMOTE_MICROLINK)
+if(microlink)
+    list(APPEND private_components microlink_port)
+endif()
+
 idf_build_get_property(ram_test AGENT_REMOTE_RAM_TEST)
 idf_build_get_property(nvs_test_id AGENT_REMOTE_NVS_TEST_ID)
 idf_build_get_property(net_test AGENT_REMOTE_NET_TEST)

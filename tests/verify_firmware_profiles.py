@@ -22,7 +22,7 @@ def require(condition, message):
         raise SystemExit(message)
 
 
-def verify(build, profile, *, ram_test=False, nvs_test=False, net_test=False):
+def verify(build, profile, *, ram_test=False, nvs_test=False, net_test=False, microlink=False):
     config = json.loads((build / "config/sdkconfig.json").read_text())
     for setting in ("TRANSPORT_USB", "DATA_LINK", "SYSTEM_INVENTORY", "OTA_DEFAULT_VIA_RECOVERY"):
         require(config[f"ESP_IRIS_{setting}"], f"{profile}: missing {setting}")
@@ -43,6 +43,7 @@ def verify(build, profile, *, ram_test=False, nvs_test=False, net_test=False):
     require(("-ram-" in image.version) == ram_test, f"{profile}: wrong RAM test label")
     require(("-nvs-" in image.version) == nvs_test, f"{profile}: wrong NVS test label")
     require(("-net-" in image.version) == net_test, f"{profile}: wrong network test label")
+    require(("-ml-" in image.version) == microlink, f"{profile}: wrong MicroLink label")
     app = parts["APPLICATION"].data
     spaces = set(re.findall(rb"arvt_[0-9a-f]{10}\0", app))
     require(len(spaces) == int(nvs_test) and (b"remote_vault\0" in app) != nvs_test,
@@ -50,6 +51,21 @@ def verify(build, profile, *, ram_test=False, nvs_test=False, net_test=False):
 
     nm = subprocess.check_output(["riscv32-esp-elf-nm", "--defined-only", elf], text=True)
     symbols = {line.split()[-1] for line in nm.splitlines() if line.strip()}
+    client = {name for name in symbols if name.startswith("microlink_")}
+    if microlink:
+        api = {"microlink_" + entry for entry in (
+            "init", "start", "stop", "destroy", "get_auth_url", "is_connected", "resolve",
+            "tcp_connect", "tcp_send", "tcp_recv", "tcp_is_connected", "tcp_close")}
+        require(profile == "development" and config["IDF_TARGET"] == "esp32s31" and api <= client,
+                f"Wrong MicroLink probe target or missing symbols: {api - client}")
+        require(all(config.get("ML_" + key) for key in (
+            "CTRL_TLS", "CTRL_TLS_VERIFY_CERT", "DERP_VERIFY_CERT", "PACKET_FILTER_ENFORCE", "LOG_LEVEL_DEFAULT"))
+            and not any(config.get("ML_" + key) for key in (
+                "ENABLE_CONFIG_HTTPD", "ENABLE_CELLULAR", "SUBNET_ROUTER", "OTA_ROLLBACK",
+                "TAILSCALE_AUTH_KEY", "WIFI_PASSWORD", "WIFI_SSID")), "Unsafe MicroLink settings")
+    else:
+        require(not client and not any(key.startswith("ML_") for key in config),
+                f"{profile}: unexpected MicroLink component")
     required = {"esp_iris_boot_probe", "iris_ota_support_start", "esp_iris_platform_select_recovery_target"}
     require(required <= symbols, f"{profile}: missing USB recovery support: {required - symbols}")
     capture = {"esp_iris_screen_register", "iris_screen_mirror_attach", "__wrap_esp_display_presenter_submit_buffer"}
@@ -95,10 +111,14 @@ if __name__ == "__main__":
     parser.add_argument("--ram-test", type=Path, help="Separately built RAM-only development image")
     parser.add_argument("--nvs-test", type=Path, help="Separately built persistent test image")
     parser.add_argument("--net-test", type=Path, help="Private two-peer development image")
+    parser.add_argument("--microlink", type=Path, help="Offline Stage A development link probe")
     args = parser.parse_args()
     production = verify(args.production, "production")
     development = verify(args.development, "development")
     require(production == development, "Profiles must use the same UI resources")
+    if args.microlink:
+        probe = verify(args.microlink, "development", microlink=True)
+        require(probe == development, "MicroLink must not change the display resources")
     if args.ram_test:
         ram = verify(args.ram_test, "development", ram_test=True)
         require(ram == development, "RAM test must not change the display resources")

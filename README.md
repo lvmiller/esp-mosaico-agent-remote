@@ -21,7 +21,7 @@ production-grade credential holder or a remote-access gateway.
 | Live Herdr and Hermes | Isolated integration tests exercise the protocol and authorization paths described below. Live device connection was blocked because the S31 and computers had no shared on-link IPv4 network. | Real session discovery and control on S31 are not qualified. |
 | Model discovery | Profile discovery on capability refusal is read-only. One-shot **Ask a model** is disabled; no fallback route is used. | Provider calls and billing behavior still need device qualification. |
 | Other device behavior | The intended operation and test procedures below document the current build. | Dictation, battery behavior, lock behavior and service qualification still need device work. |
-| Recovery and networking | Retained Vibe Mode 0.5.0 provides a USB recovery path on the lab configuration described below. | No privileged deployment or shipped private-network transport. MicroLink 2.3.0 was assessed only in a disposable compile experiment with two hostname fixes. |
+| Recovery and networking | Retained Vibe Mode 0.5.0 provides a USB recovery path on the lab configuration described below. | No privileged deployment or shipped private-network transport. [MicroLink Stage A](#microlink-stage-a) is an opt-in link check, not a running VPN. |
 
 ## Device operation
 
@@ -172,6 +172,81 @@ Use a separate fresh directory per profile. Each directory retains its selection
 and contains `agent_remote-system-update.irisfw`. The bundle release and device
 app version end in `-production` or `-development`. Check this suffix, not the
 generic Iris capability list, before installing or connecting to a device.
+
+### MicroLink Stage A
+
+This is a **local compile/link check only**. Do not flash or distribute the probe.
+It retains the client lifecycle, login URL, resolution and TCP symbols at final
+link without calling them. It adds no client startup, key provisioning, tunnel,
+listener, routing change or UI. Ordinary development and production builds
+need no MicroLink files. Use the pinned ESP-IDF workspace above with its Python
+environment (including PyYAML), `curl` and the regular managed dependency cache:
+
+```sh
+python3 tools/microlink.py --fetch
+python3 tests/microlink/test_port.py
+idf.py -B build-microlink -DAGENT_REMOTE_PROFILE=development -DAGENT_REMOTE_MICROLINK=ON system-update-bundle
+python3 tests/verify_firmware_profiles.py build-production build-development --microlink build-microlink
+```
+
+The explicit fetch stores three SHA-256-pinned ZIPs in `.cache/microlink/`.
+Configuration stages verified files under `build-microlink/stage-a/` without
+fetching them or patching `managed_components/`. The adapter uses local
+`override_path` dependencies. Constraints derived from `dependencies.lock`
+prevent unrelated upgrades during re-resolution. The Stage A component manager
+wrapper checks the resolved versions, registry hashes and local paths before
+IDF loads the managed CMake files. Use a fresh directory rather than switching
+profile, adding diagnostics or editing staged files. The probe identifies
+itself as `1.5.2-ml-development`. Its certificate and packet-filter settings
+are build requirements, **not** evidence of trusted time, runtime enforcement
+or safe credential handling. Never enter credentials in Kconfig.
+
+Run the five upstream security checks against that same tree with assertions
+enabled and the host sanitizer runtime installed. On Apple Clang the upstream
+harness uses a GCC-only warning flag and deprecated SDK declarations; the flags
+below keep those host warnings visible. They do not apply to the S31 build.
+
+```sh
+port=build-microlink/stage-a
+cc -std=gnu11 -Wall -Wextra -Werror -fsanitize=address,undefined -I"$port/components/microlink/src" tests/microlink/test_hostname.c -o build-microlink/test_hostname
+build-microlink/test_hostname
+flags=
+if [ "$(uname)" = Darwin ]; then
+  flags="-DLWIP_DONT_PROVIDE_BYTEORDER_FUNCTIONS=1 -Wno-error=unknown-warning-option -Wno-error=deprecated-declarations"
+fi
+cmake -S "$port/test/host" -B build-ml-host -DCMAKE_C_FLAGS="$flags" -DCJSON_DIR="$PWD/$port/components/espressif__cjson/cJSON" -DLWIP_INCLUDE_DIR="$IDF_PATH/components/lwip/lwip/src/include"
+cmake --build build-ml-host --target test_wg_filter test_filter test_noise_aead test_crypto_kat_O2 test_crypto_kat_Os
+UBSAN_OPTIONS=halt_on_error=1 ctest --test-dir build-ml-host --output-on-failure --no-tests=error -R '^(wg_filter|packet_filter|noise_aead|crypto_kat_O2|crypto_kat_Os)$'
+```
+
+**Provenance and changes.** [The pins and transforms](tools/microlink.py)
+are the source of truth. Do not refresh a mismatched digest automatically,
+even if an upstream host merely repacks an archive.
+
+- The [2.3.0 registry ZIP](https://components.espressif.com/components/camm2325/microlink/versions/2.3.0)
+  (SHA-256 `e2b7a468de79202fee443bb400189ca07eca7651238594b20259d25384a9ba26`)
+  contains the same 66 component files as
+  [commit `b454b160`](https://github.com/CamM2325/microlink/tree/b454b160c47c33d2c59f0230964bfbda0a409945/components/microlink).
+  The registry reserializes `idf_component.yml`; compare parsed YAML there and
+  exact bytes everywhere else before patching. The host tests come from that
+  same commit. Both the annotated tag and commit are **unsigned**. These pins
+  detect changes, not author impersonation or compromised original sources.
+- [Espressif cJSON 1.7.19~2](https://github.com/espressif/idf-extra-components/tree/1387cec28a9b40654be7892114bd7d26fcd3869c/cjson)
+  includes [cJSON `b2890c8d`](https://github.com/DaveGamble/cJSON/tree/b2890c8d76bbb64e710585ebc0a917196b9c67e7),
+  not the plain `v1.7.19` tag. Both compiled sources and their two headers
+  match that gitlink's blobs. WireGuard and its reference crypto are bundled
+  in MicroLink; no floating dependency checkout is needed.
+- Only the two failing copies in `ml_peer_nvs.c` and `ml_wg_mgr.c` change.
+  [The helper](tests/microlink/ml_hostname.h) reads at most 6 or 63 bytes
+  from a 64-byte source, terminates the destination and clears any stale tail.
+  No target diagnostic is relaxed by this port.
+- **Redistribution hold:** retain the [additional notices](tests/microlink/NOTICE.txt)
+  with the base firmware notices. Preserve MIT permissions and copyrights,
+  BSD-3-Clause conditions and disclaimers in source and binary materials;
+  do not imply endorsement. The embedded `wireguard_hmac` cites an adaptation
+  of the [RFC 2104 appendix](https://www.rfc-editor.org/rfc/rfc2104.html).
+  Confirm rights for the adapted sample or replace it before distribution.
+  Permission to distribute the memo alone does not settle that question.
 
 ## Update and recovery
 
@@ -595,14 +670,11 @@ provider calls and their receipts, battery/idle behavior, and lock/wake on
 both power sources. Recheck both firmware profiles and rehearse recovery
 with the matching single-slot application backup.
 
-**Next: evaluate private networking through six ordered gates.** MicroLink
-2.3.0 is only a disposable compile assessment (with two hostname fixes).
-It is neither shipped nor device- or service-qualified. Treat every gate as
-future work; do not infer that a phone shares its VPN with hotspot clients.
+**Private networking has six ordered gates.** MicroLink is not shipped or
+device- or service-qualified. A phone may not share its VPN with hotspot clients.
 
-1. **Port and provenance:** Pin MicroLink and its dependencies to exact source
-   revisions, document their provenance and local changes, and bring up the
-   port on the pinned S31 workspace.
+1. **Port and provenance:** [Stage A](#microlink-stage-a) is the repeatable,
+   development-only link probe. Resolve the redistribution hold before release.
 2. **Vault and lock:** Keep private-network credentials in the vault and
    validate their lifetime, teardown and reconnect behavior across locks.
 3. **Tunnel-bound SSH, TLS clock and least privilege:** Bind the private

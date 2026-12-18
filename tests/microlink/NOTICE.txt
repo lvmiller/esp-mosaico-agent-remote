@@ -1,0 +1,168 @@
+THIRD-PARTY NOTICES — ESP Mosaico MicroLink Stage A
+
+This file covers the additional MicroLink target components and their
+bundled code. It does not replace the notices for the base ESP-IDF firmware
+or cover host-only tests and examples.
+
+MICROLINK 2.3.0 — MIT
+
+ESP Component Registry: https://components.espressif.com/components/camm2325/microlink/versions/2.3.0
+Upstream: https://github.com/CamM2325/microlink/tree/b454b160c47c33d2c59f0230964bfbda0a409945/components/microlink
+
+Copyright (c) 2025-2026 Cameron Malone
+See the shared MIT license text below. Bundled code retains the notices
+listed separately in this file.
+
+ESP Mosaico Stage A changes to the MicroLink 2.3.0 source:
+  - src/ml_peer_nvs.c: changed the peer hostname copy for the persistent
+    cache to a bounded copy with explicit NUL termination.
+  - src/ml_wg_mgr.c: changed a peer hostname copy in the WireGuard manager
+    to a bounded copy with explicit NUL termination.
+
+src/ml_zerocopy.c was contributed by dj-oyu (https://github.com/dj-oyu/microlink)
+and adapted upstream for the MicroLink V2 task architecture.
+
+MicroLink's upstream LICENSE includes the following attributions and
+statement (the specific STROBE X25519 implementation notice appears below):
+
+## WireGuard
+WireGuard is a registered trademark of Jason A. Donenfeld.
+The WireGuard protocol implementation is based on the WireGuard specification.
+
+## X25519 Implementation
+The X25519 elliptic curve implementation is derived from public domain code
+by Daniel J. Bernstein. See x25519-license.txt for details.
+
+## Tailscale Protocol
+This implementation is based on reverse engineering of the Tailscale protocol.
+Tailscale is a trademark of Tailscale Inc. This project is not affiliated with
+or endorsed by Tailscale Inc.
+
+DISCLAIMER: This is an independent implementation created for educational and
+interoperability purposes. Use at your own risk. The authors make no guarantees
+about security, correctness, or compatibility with official Tailscale software.
+
+EMBEDDED WIREGUARD-LWIP — BSD-3-Clause
+
+Upstream: https://github.com/smartalock/wireguard-lwip
+Bundled in MicroLink at components/wireguard_lwip. The BSD notice below also
+covers the BSD-licensed ChaCha20 and ChaCha20-Poly1305 adaptations in
+src/crypto/refc. Additional copyright for src/wireguard-filter.c and
+src/wireguard-filter.h (also BSD-3-Clause):
+Copyright (c) 2026 MicroLink contributors
+
+Copyright (c) 2021 Daniel Hope (www.floorsense.nz)
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification,
+are permitted provided that the following conditions are met:
+* Redistributions of source code must retain the above copyright notice, this
+  list of conditions and the following disclaimer.
+* Redistributions in binary form must reproduce the above copyright notice, this
+  list of conditions and the following disclaimer in the documentation and/or
+  other materials provided with the distribution.
+* Neither the name of "Floorsense Ltd", "Agile Workspace Ltd" nor the names of
+  its contributors may be used to endorse or promote products derived from this
+  software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR
+ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
+ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+Author: Daniel Hope <daniel.hope@smartalock.com>
+
+BUNDLED CRYPTOGRAPHIC CODE — ADDITIONAL NOTICES
+
+STROBE X25519: src/crypto/refc/x25519.c and x25519.h were taken from the
+STROBE project (https://sourceforge.net/p/strobe), authored by Mike Hamburg.
+The bundled x25519-license.txt and x25519.c identify the MIT license:
+Copyright (c) 2015-2016 Cryptography Research, Inc.
+x25519.h separately states:
+Copyright (c) 2016 Cryptography Research, Inc.
+See the shared MIT license text below.
+
+ChaCha20: the bundled chacha20.c and chacha20.h credit the public-domain
+reference implementation (chacha-ref.c version 20080118) by D. J. Bernstein:
+https://cr.yp.to/streamciphers/timings/estreambench/submissions/salsa20/chacha8/ref/chacha.c
+The bundled implementation references RFC 7539 for ChaCha20 and
+ChaCha20-Poly1305 and draft-arciszewski-xchacha-02 for HChaCha20 and XChaCha20.
+
+Poly1305-donna: the bundled poly1305-donna.c, poly1305-donna.h and
+poly1305-donna-32.h come from https://github.com/floodyberry/poly1305-donna.
+Their headers state "public domain or MIT"; upstream offers the same
+choice. The public-domain option is used for the Poly1305-donna code.
+
+NaCl crypto_box (MicroLink src/nacl_box.c) credits TweetNaCl and Daniel J.
+Bernstein's reference implementations. TweetNaCl is a public-domain C
+library by Daniel J. Bernstein, Bernard van Gastel, Wesley Janssen,
+Tanja Lange, Peter Schwabe and Sjaak Smetsers (https://tweetnacl.cr.yp.to/).
+
+BLAKE2s: the bundled blake2s.c and blake2s.h are adapted from Appendix D of
+RFC 7693, "The BLAKE2 Cryptographic Hash and Message Authentication Code
+(MAC)," by Markku-Juhani O. Saarinen (editor) and Jean-Philippe Aumasson.
+https://www.rfc-editor.org/rfc/rfc7693.html
+This RFC is an Independent Submission. See RFC 5744, Sections 3 and 4,
+and the IETF Trust Legal Provisions v5.0, Section 8(f), for the terms of use
+of Independent Submission material.
+https://www.rfc-editor.org/rfc/rfc5744.html
+https://trustee.ietf.org/documents/trust-legal-provisions/tlp-5/
+
+RFC 7693 Copyright Notice:
+
+Copyright (c) 2015 IETF Trust and the persons identified as the
+ document authors.  All rights reserved.
+
+This document is subject to BCP 78 and the IETF Trust's Legal
+Provisions Relating to IETF Documents
+(http://trustee.ietf.org/license-info) in effect on the date of
+publication of this document.  Please review these documents
+carefully, as they describe your rights and restrictions with respect
+to this document.
+
+HMAC: wireguard.c adapts the HMAC-MD5 example in the appendix of RFC 2104,
+"HMAC: Keyed-Hashing for Message Authentication," for BLAKE2s instead of MD5.
+RFC authors: Hugo Krawczyk, Mihir Bellare and Ran Canetti. RFC 2104 credits
+Jeff Kraemer and Pau-Chen Cheng for the appendix sample code and test vectors.
+https://www.rfc-editor.org/rfc/rfc2104.html
+RFC 2104 states: "Distribution of this memo is unlimited."
+
+ESPRESSIF/CJSON 1.7.19~2 AND BUNDLED CJSON 1.7.19 — MIT
+
+ESP Component Registry: https://components.espressif.com/components/espressif/cjson/versions/1.7.19~2
+Espressif component source: https://github.com/espressif/idf-extra-components/tree/1387cec28a9b40654be7892114bd7d26fcd3869c/cjson
+cJSON upstream: https://github.com/DaveGamble/cJSON/tree/b2890c8d76bbb64e710585ebc0a917196b9c67e7
+The Espressif component builds cJSON/cJSON.c and cJSON/cJSON_Utils.c.
+The component LICENSE and cJSON/LICENSE contain the same notice, also
+present in both compiled sources and their headers:
+Copyright (c) 2009-2017 Dave Gamble and cJSON contributors
+See the shared MIT license text below.
+
+SHARED MIT LICENSE TEXT
+
+Applies to the MIT notices above for MicroLink, STROBE X25519, and
+espressif/cjson with bundled cJSON, with their respective copyright lines.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
