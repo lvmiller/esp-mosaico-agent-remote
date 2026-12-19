@@ -25,7 +25,8 @@ typedef struct {
     // Only reply editors offer dictation. Never a vault field, search or decision.
     char reply[512];
     bool hold;
-    bool login_confirm, login_pending;
+    bool network_start, network_pending;
+    bool ticking_utc;
     uint64_t recording_since;
     uint64_t qr_id, qr_deadline; // Private canvas metadata only.
 } panel_t;

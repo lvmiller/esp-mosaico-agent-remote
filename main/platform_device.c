@@ -28,6 +28,8 @@
 #include "desk_scan.h"
 #ifdef AGENT_REMOTE_MICROLINK_LIVE
 #include "vpn_control.h"
+#include "vpn_time.h"
+#include "esp_random.h"
 #endif
 #if CONFIG_ESP_WIFI_NVS_ENABLED || CONFIG_ESP_PHY_CALIBRATION_AND_DATA_STORAGE || CONFIG_LWIP_DHCP_RESTORE_LAST_IP
 #error Reconfigure in a fresh build directory with RAM-only Wi-Fi settings
@@ -73,7 +75,7 @@ static void press(void *handle, void *ctx)
 {
     (void)handle;
 #ifdef AGENT_REMOTE_MICROLINK_LIVE
-    // Both physical actions leave login. Do not defer the veto to a UI tick.
+    // Veto a pending clock or VPN request without waiting for a UI tick.
     vpn_control_cancel();
 #endif
     atomic_store(&button, (int)(intptr_t)ctx);
@@ -127,7 +129,7 @@ static bool start_wifi(void)
 {
 #ifdef AGENT_REMOTE_MICROLINK_LIVE
     // The worker owns two independent leases: one shared by the LAN desk
-    // and one held until the last VPN task has stopped.
+    // and one for either a UTC query or the VPN until its last task stops.
     if (radio_users) {
         ++radio_users;
         return true;
@@ -177,6 +179,8 @@ static void release_radio(void) { stop_wifi(); }
 static desk_net_t ready_radio(void)
 {
     esp_err_t rc = app_wifi_ready();
+    // A Manual command queued while readiness was checked must win over a send.
+    if (atomic_load(&has_input)) return DESK_WAIT;
     return rc == ESP_OK ? DESK_LOCAL : rc == ESP_ERR_TIMEOUT ? DESK_WAIT : DESK_DENIED;
 }
 
@@ -185,7 +189,14 @@ static void detach_vpn(const char *reason)
     if (desk) desk_drop_vpn(desk, reason);
 }
 
-static const vpn_io_t vpn_io = {acquire_radio, release_radio, ready_radio, app_wifi_generation, detach_vpn};
+static bool query_time(void)
+{
+    uint64_t nonce;
+    esp_fill_random(&nonce, sizeof nonce);
+    return vpn_time_send("162.159.200.1", 123, nonce); // Cloudflare public NTP
+}
+
+static const vpn_io_t vpn_io = {acquire_radio, release_radio, ready_radio, app_wifi_generation, detach_vpn, query_time};
 #endif
 
 static const char *shutdown_fault(void)
@@ -446,7 +457,7 @@ const app_remote_port_t *platform_device_start(void)
 #ifdef AGENT_REMOTE_MICROLINK_LIVE
         .login_code = vpn_control_code,
         .login_presented = vpn_control_presented,
-        .login_arm = vpn_control_arm, .login_cancel = vpn_control_cancel,
+        .network_arm = vpn_control_arm, .network_cancel = vpn_control_cancel,
 #endif
 #endif
         .blank = blank, .display_power = display_power, .alert = alert};

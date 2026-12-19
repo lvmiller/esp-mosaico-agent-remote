@@ -34,9 +34,9 @@ typedef struct {
     // Only the local private canvas may copy a login URL. NULL checks validity.
     bool (*login_code)(uint64_t id, char out[256]);
     void (*login_presented)(uint64_t id);
-    // Arm before posting a confirmation. Cancellation cannot wait on the mailbox.
-    void (*login_arm)(void);
-    void (*login_cancel)(void);
+    // Arm before posting a time or VPN request. Cancellation cannot wait on the mailbox.
+    void (*network_arm)(void);
+    void (*network_cancel)(void);
 #endif
     // Immediate release/cancel path, independent of the command mailbox.
     void (*mic_signal)(mic_signal_t signal);

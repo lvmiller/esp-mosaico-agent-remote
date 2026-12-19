@@ -7,9 +7,14 @@ typedef enum {
     DV_OFF, DV_WIFI, DV_CONNECTING, DV_LOGIN, DV_RECONNECTING, DV_CONNECTED,
     DV_REAUTH, DV_DRAIN, DV_STORAGE
 } desk_vpn_state_t;
-typedef enum { DV_SET_TIME, DV_ENROLL, DV_RESUME, DV_CANCEL, DV_DISCONNECT, DV_FORGET } desk_vpn_action_t;
+typedef enum { DT_IDLE, DT_FETCHING, DT_REVIEW, DT_FAILED } desk_time_state_t;
+typedef enum {
+    DV_FETCH_TIME, DV_CONFIRM_TIME, DV_SET_TIME, DV_ENROLL, DV_RESUME, DV_CANCEL, DV_DISCONNECT, DV_FORGET
+} desk_vpn_action_t;
 typedef struct {
     desk_vpn_state_t state;
+    desk_time_state_t clock;
+    int64_t suggestion; // Untrusted Unix seconds. Only valid during DT_REVIEW.
     bool trusted;
     unsigned ticket;
     uint64_t qr_id, qr_deadline; // Monotonic ms; URL never enters panel text.

@@ -186,9 +186,14 @@ demonstrate that the service accepted a login.
 
 **Interactive image only:**
 
-1. Unlock locally. Check UTC against a trusted phone or computer, enter it in
-   **Set UTC** as `YYYY-MM-DD` then `HH:MM:SS` and review before confirming.
-   Opening Hosts or unlocking never starts the VPN.
+1. Unlock locally and select **Hosts → Tailscale → Set UTC**. This uses saved
+   Wi-Fi to suggest the current UTC date and time. Compare the ticking
+   suggestion with UTC on a trusted phone or computer, then tap **Confirm**
+   within 60 seconds. If it looks wrong or the network is unavailable, choose
+   **Manual**, enter `YYYY-MM-DD` and `HH:MM:SS`, review, then tap **Set UTC**.
+   **Retry** requests a new suggestion. Back, Home or lock cancels the lookup.
+   To set the time again while disconnected, use **Settings → Set UTC**.
+   Opening Hosts, unlocking and setting the clock never start the VPN.
 2. For a new device, choose **Settings → Identity → Enroll**. Read the
    instructions and start login explicitly. Scan the private code with your
    phone; verify `https://login.tailscale.com` before approving the device in
@@ -243,9 +248,14 @@ device from the tailnet admin console.
 
 **Clock and certificates.** On each boot the unlocked operator must confirm UTC
 against a trusted phone or computer with the VPN stopped.
-The [clock gate](tests/microlink/vpn_clock.c) sets and
-checks system time (2025–2099), not a timezone, RTC guess or unauthenticated
-NTP response. Trust lasts less than 24 hours. A backward uptime jump, wall-clock
+Each lookup waits up to 25 seconds for Wi-Fi, then sends one request to
+[Cloudflare public NTP](https://developers.cloudflare.com/time-services/ntp/usage/)
+(`162.159.200.1`, UDP port 123) and waits up to three seconds for a reply.
+The provider sees your public IP. The request carries no account or device ID.
+Network time is unauthenticated: a reply alone never sets the system clock.
+There is no periodic sync. Manual entry cancels any pending lookup.
+The [clock gate](tests/microlink/vpn_clock.c) accepts operator-confirmed UTC
+(2025–2099). Trust lasts less than 24 hours. A backward uptime jump, wall-clock
 error over two seconds relative to uptime, or expiry requires stopping and
 reconfirming. This cannot detect an incorrect reference supplied by the operator.
 Both control and DERP require certificate dates, chain and hostname verification.

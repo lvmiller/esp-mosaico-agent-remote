@@ -168,13 +168,15 @@ add_executable(test_desk_vpn test_desk_vpn.c)
 target_include_directories(test_desk_vpn PRIVATE "${PROTOCOL_DIR}" "${CMAKE_CURRENT_LIST_DIR}")
 target_link_libraries(test_desk_vpn PRIVATE desk_vpn)
 
-add_executable(test_vpn_control test_vpn_control.c ../../main/vpn_control.c
+add_executable(test_vpn_time test_vpn_time.c ../../main/vpn_time.c)
+target_include_directories(test_vpn_time PRIVATE ../../main ../microlink)
+add_executable(test_vpn_control test_vpn_control.c ../../main/vpn_control.c ../../main/vpn_time.c
     ../microlink/vpn_route.c "${PROTOCOL_DIR}/remote.c")
 target_include_directories(test_vpn_control PRIVATE ../../main "${PROTOCOL_DIR}/include"
     "${VOICE_DIR}/include" "${SCAN_DIR}/include")
 target_compile_definitions(test_vpn_control PRIVATE AGENT_REMOTE_MICROLINK_LIVE=1)
 target_link_libraries(test_vpn_control PRIVATE vpn)
-foreach(name desk_vpn vpn_control)
+foreach(name desk_vpn vpn_control vpn_time)
     target_compile_options(test_${name} PRIVATE -Wall -Wextra -Werror -UNDEBUG)
     add_test(NAME ${name} COMMAND test_${name})
 endforeach()

@@ -139,12 +139,15 @@ static bool receive_panel(dashboard_t *d)
         remote_clear(p, sizeof(*p));
         return true;
     }
+    // A new second on the same UTC review must not re-arm the tap delay.
+    bool tick = d->panel.ticking_utc && p->ticking_utc && !d->posted;
     d->panel = *p;
     remote_clear(p, sizeof(*p));
     p = &d->panel;
     d->posted = false;
     d->state.online = p->online;
     d->state.attention = p->attention;
+    if (tick) return true;
     navigation_t *n = &d->nav;
     remote_clear(n, sizeof(*n));
     n->tab = p->tab;
@@ -162,7 +165,7 @@ static void post(dashboard_t *d, panel_key_t key, unsigned value)
     panel_input_t cmd = {.epoch=d->panel.epoch, .token=d->panel.token, .key=key, .value=value};
     if (key == PANEL_TEXT || key == PANEL_DICTATE) strcpy(cmd.text, d->nav.action.text);
 #ifdef AGENT_REMOTE_MICROLINK_LIVE
-    if (key == PANEL_PRIMARY && d->panel.login_confirm && d->port->login_arm) d->port->login_arm();
+    if (key == PANEL_PRIMARY && d->panel.network_start && d->port->network_arm) d->port->network_arm();
 #endif
     d->posted = d->port->post(&cmd);
     remote_clear(&cmd, sizeof(cmd));
@@ -402,9 +405,9 @@ static void input(dashboard_t *d, unsigned id, unsigned arg, remote_button_t but
     }
     bool leave = button == INPUT_HOME || button == INPUT_BACK || id == A(CANCEL) || id == A(BACK);
 #ifdef AGENT_REMOTE_MICROLINK_LIVE
-    bool dismiss_login = (leave && (d->panel.login_pending || (d->panel.login_confirm && d->posted))) ||
-                         (id == A(PRIMARY) && d->panel.login_pending && *d->panel.primary);
-    if (dismiss_login && d->port->login_cancel) d->port->login_cancel();
+    bool cancel = (leave && (d->panel.network_pending || (d->panel.network_start && d->posted))) ||
+                  (id == A(PRIMARY) && d->panel.network_pending && *d->panel.primary);
+    if (cancel && d->port->network_cancel) d->port->network_cancel();
 #endif
     if (d->locking || d->posted || d->state.outcome == REMOTE_SENDING) return;
     bool ready = rendered(d);
@@ -470,7 +473,7 @@ static void service(esp_gsp_handle_t ui, void *ctx)
     if (d->qr_token && d->panel.kind == PANEL_LOGIN_QR && !login_visible(d)) changed = true;
 #endif
     // Read the physical veto before acknowledging a pending login frame.
-    bool pending = d->panel.login_pending || (d->panel.login_confirm && d->posted);
+    bool pending = d->panel.network_pending || (d->panel.network_start && d->posted);
     if (!pending && !changed && !rendered(d) && !d->retry) return;
     if (d->nav.reveal_until && d->state.now >= d->nav.reveal_until) {
         d->nav.reveal_until = 0;

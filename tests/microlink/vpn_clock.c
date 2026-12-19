@@ -21,15 +21,10 @@ static int64_t confirmed_utc, confirmed_ms;
 static atomic_bool trusted;
 static atomic_uint elapsed_ms;
 
-static bool sane(int64_t utc)
-{
-    return utc >= 1735689600 && utc < 4102444800LL; // 2025 through 2099
-}
-
 bool vpn_clock_set(int64_t utc)
 {
     atomic_store(&trusted, false);
-    if (!sane(utc) || !vpn_set_wall(utc)) return false;
+    if (!vpn_clock_sane(utc) || !vpn_set_wall(utc)) return false;
     confirmed_ms = vpn_uptime_ms();
     confirmed_utc = utc;
     if (confirmed_ms < 0) return false;
@@ -51,7 +46,7 @@ bool vpn_clock_ready(void)
         if (elapsed < previous) break;
         if (elapsed != previous && !atomic_compare_exchange_strong(&elapsed_ms, &previous, elapsed)) continue;
         int64_t wall = vpn_wall_utc();
-        if (!sane(wall)) break;
+        if (!vpn_clock_sane(wall)) break;
         int64_t skew = wall - confirmed_utc - elapsed / 1000;
         if (skew >= -2 && skew <= 2) return atomic_load(&trusted);
         break;

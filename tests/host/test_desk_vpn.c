@@ -34,11 +34,14 @@ static void action(desk_vpn_action_t which,int64_t time)
     ++actions[which];
     switch (which) {
     case DV_SET_TIME: utc=time; status.trusted=true; break;
+    case DV_FETCH_TIME: status.clock=DT_FETCHING; break;
+    case DV_CONFIRM_TIME: status.clock=DT_IDLE; status.trusted=true; break;
     case DV_ENROLL: case DV_RESUME:
         ++status.ticket; status.state=DV_WIFI; break;
     case DV_CANCEL: case DV_DISCONNECT: case DV_FORGET:
         CHECK(!loan);
         status.state=DV_OFF;
+        status.clock=DT_IDLE;
         status.qr_id=status.qr_deadline=0;
         break;
     }
@@ -128,12 +131,44 @@ static void save_host(unsigned slot,const char *address,uint8_t pin)
 static void time_and_login(void)
 {
     hosts();
-    CHECK(!strcmp(screen()->primary,"Set UTC"));
+    CHECK(!strcmp(screen()->primary,"Set UTC") && screen()->network_start);
     key_named("Settings"); key_named("Identity");
     CHECK(!*screen()->secondary);
     tap(BACK); tap(BACK);
     CHECK(!actions[DV_RESUME] && !actions[DV_ENROLL]);
     tap(PRIMARY);
+    CHECK(!strcmp(screen()->secondary,"Manual") && !*screen()->primary);
+    panel_input_t stale=input(PANEL_PRIMARY,0);
+    status.clock=DT_REVIEW;
+    status.suggestion=INT64_C(1835481599);
+    desk_step(desk,++now,&stale);
+    CHECK(!actions[DV_CONFIRM_TIME] && !actions[DV_SET_TIME] && !status.trusted);
+    CHECK(strstr(screen()->body,"2028-02-29") && strstr(screen()->body,"23:59:59"));
+    ++status.suggestion; poll();
+    CHECK(strstr(screen()->body,"2028-03-01") && strstr(screen()->body,"00:00:00"));
+    // The worker can publish another second before the UI posts the displayed tap.
+    panel_input_t displayed=input(PANEL_PRIMARY,0);
+    ++status.suggestion; poll();
+    desk_step(desk,++now,&displayed);
+    CHECK(status.trusted && actions[DV_CONFIRM_TIME]==1 && !actions[DV_ENROLL] && !actions[DV_RESUME]);
+    key_named("Settings"); key_named("Set UTC");
+    CHECK(status.clock==DT_FETCHING && screen()->network_pending);
+    status.clock=DT_REVIEW;
+    poll();
+    desk_step(desk,++now,&displayed); // A different review cannot reuse the older tap.
+    CHECK(status.clock==DT_REVIEW && actions[DV_CONFIRM_TIME]==1);
+    tap(BACK);
+    CHECK(status.clock==DT_IDLE && status.trusted);
+    hosts(); key_named("Settings"); key_named("Set UTC");
+    tab(HOME);
+    CHECK(status.clock==DT_IDLE);
+    hosts(); key_named("Settings"); key_named("Set UTC");
+    status.clock=DT_FAILED; poll();
+    key_named("Retry");
+    CHECK(status.clock==DT_FETCHING);
+    key_named("Manual");
+    CHECK(status.clock==DT_IDLE && screen()->kind==PANEL_INPUT);
+    unsigned prior_cancel=actions[DV_CANCEL];
     text("2025-02-29");
     CHECK(screen()->kind==PANEL_INPUT && strstr(screen()->foot,"Invalid"));
     text("2028-02-29");
@@ -160,15 +195,15 @@ static void time_and_login(void)
     // Back will also be stale against the replacement frame, but still dismisses the displayed login.
     ++status.qr_id;
     tap(BACK);
-    CHECK(actions[DV_CANCEL]==1 && screen()->kind!=PANEL_LOGIN_QR && !screen()->qr_id);
+    CHECK(actions[DV_CANCEL]==prior_cancel+1 && screen()->kind!=PANEL_LOGIN_QR && !screen()->qr_id);
     hosts();
     key_named("Connect");
-    CHECK(screen()->kind==PANEL_REVIEW && screen()->login_confirm && !actions[DV_RESUME]);
+    CHECK(screen()->kind==PANEL_REVIEW && screen()->network_start && !actions[DV_RESUME]);
     key_named("Resume");
     CHECK(actions[DV_RESUME]==1);
-    CHECK(screen()->login_pending && !strcmp(screen()->primary,"Cancel"));
+    CHECK(screen()->network_pending && !strcmp(screen()->primary,"Cancel"));
     tab(HOME);
-    CHECK(actions[DV_CANCEL]==2 && screen()->kind==PANEL_LIST && !screen()->qr_id);
+    CHECK(actions[DV_CANCEL]==prior_cancel+2 && screen()->kind==PANEL_LIST && !screen()->qr_id);
     hosts();
     key_named("Settings"); key_named("Identity"); key_named("Enroll"); key_named("Start login");
     status.state=DV_LOGIN;
@@ -177,7 +212,7 @@ static void time_and_login(void)
     poll();
     CHECK(screen()->kind==PANEL_LOGIN_QR);
     tab(HOME);
-    CHECK(actions[DV_CANCEL]==3 && !screen()->qr_id && screen()->kind==PANEL_LIST);
+    CHECK(actions[DV_CANCEL]==prior_cancel+3 && !screen()->qr_id && screen()->kind==PANEL_LIST);
     hosts();
     key_named("Settings"); key_named("Identity"); key_named("Forget");
     CHECK(screen()->kind==PANEL_REVIEW && strstr(screen()->body,"SSH") && !actions[DV_FORGET]);

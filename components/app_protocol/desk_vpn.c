@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <time.h>
 
 static uint32_t ipv4(const char *address)
 {
@@ -44,7 +45,8 @@ void desk_vpn_status(desk_t *d)
 
 void desk_vpn_leave(desk_t *d)
 {
-    if (pending(d->vpn->status().state)) d->vpn->action(DV_CANCEL,0);
+    desk_vpn_status_t s=d->vpn->status();
+    if (s.clock!=DT_IDLE || pending(s.state)) d->vpn->action(DV_CANCEL,0);
 }
 
 void desk_drop_vpn(desk_t *d,const char *reason)
@@ -194,8 +196,34 @@ void desk_vpn_row(desk_t *d,panel_row_t *row)
 
 static void status_panel(desk_t *d,panel_t *o,desk_vpn_status_t s)
 {
+    if (s.clock!=DT_IDLE) {
+        strcpy(o->secondary,"Manual");
+        if (s.clock==DT_FETCHING) {
+            o->network_pending=true;
+            strcpy(o->subject,"Fetching UTC");
+            strcpy(o->body,"Using saved Wi-Fi to ask Cloudflare for the time.");
+            strcpy(o->foot,"Back cancels this lookup");
+        } else if (s.clock==DT_REVIEW) {
+            time_t seconds=(time_t)s.suggestion;
+            struct tm utc;
+            o->kind=PANEL_REVIEW;
+            o->ticking_utc=true;
+            strcpy(o->subject,"Check UTC");
+            if (gmtime_r(&seconds,&utc) && strftime(o->body,sizeof(o->body),
+                "%Y-%m-%d\n%H:%M:%S UTC\n\nCompare with UTC on\nyour phone first.",&utc))
+                strcpy(o->primary,"Confirm");
+            else strcpy(o->body,"Cannot display UTC. Enter it manually.");
+        } else {
+            strcpy(o->subject,"UTC unavailable");
+            snprintf(o->body,sizeof(o->body),"%s. Try again or enter UTC manually.",
+                s.notice ? s.notice : "No time reply");
+            strcpy(o->primary,"Retry");
+            o->network_start=true;
+        }
+        return;
+    }
     strcpy(o->subject,state_label(s.state));
-    o->login_pending=pending(s.state);
+    o->network_pending=pending(s.state);
     if (s.state==DV_LOGIN && s.qr_id && s.qr_deadline>d->now) {
         o->kind=PANEL_LOGIN_QR;
         o->qr_id=s.qr_id; o->qr_deadline=s.qr_deadline;
@@ -207,6 +235,7 @@ static void status_panel(desk_t *d,panel_t *o,desk_vpn_status_t s)
         strcpy(o->foot,"Back cancels this attempt");
     } else if (stopped(s.state)) {
         strcpy(o->primary,s.trusted ? "Connect" : "Set UTC");
+        o->network_start=!s.trusted;
         strcpy(o->secondary,"Settings");
     } else if (s.state==DV_STORAGE) strcpy(o->secondary,"Settings");
     else if (s.state==DV_CONNECTED) {
@@ -237,7 +266,7 @@ void desk_vpn_panel(desk_t *d,panel_t *o)
     case VPN_SETTINGS:
         strcpy(o->subject,"VPN settings");
         strcpy(o->body,"Clock and local identity. SSH records are separate.");
-        if (idle) strcpy(o->primary,"Set UTC");
+        if (idle) { strcpy(o->primary,"Set UTC"); o->network_start=true; }
         if (idle || s.state==DV_STORAGE) strcpy(o->secondary,"Identity");
         break;
     case VPN_IDENTITY:
@@ -263,7 +292,7 @@ void desk_vpn_panel(desk_t *d,panel_t *o)
         strcpy(o->subject,"Review enrollment");
         strcpy(o->body,"Use a trusted phone.\nKeep the QR private.\nScan and verify:\nlogin.tailscale.com\nThen approve in\nyour browser.");
         if (idle && s.trusted) {
-            o->login_confirm=true;
+            o->network_start=true;
             strcpy(o->primary,"Start login");
         }
         break;
@@ -272,7 +301,7 @@ void desk_vpn_panel(desk_t *d,panel_t *o)
         strcpy(o->subject,"Resume saved identity");
         strcpy(o->body,"Resume takes over the saved identity. Only a clean stop after approval saves it again. No new login starts.");
         if (idle && s.trusted) {
-            o->login_confirm=true;
+            o->network_start=true;
             strcpy(o->primary,"Resume");
         }
         break;
@@ -348,16 +377,26 @@ bool desk_vpn_input(desk_t *d,const panel_input_t *in)
     if (!first && in->key!=PANEL_SECONDARY) return true;
     switch (v->route) {
     case VPN_STATUS:
-        if (first && pending(s.state)) d->vpn->action(DV_CANCEL,0);
+        if (s.clock!=DT_IDLE) {
+            if (!first) {
+                d->vpn->action(DV_CANCEL,0);
+                v->route=VPN_DATE;
+            } else if (s.clock==DT_REVIEW) d->vpn->action(DV_CONFIRM_TIME,0);
+            else if (s.clock==DT_FAILED) d->vpn->action(DV_FETCH_TIME,0);
+        } else if (first && pending(s.state)) d->vpn->action(DV_CANCEL,0);
         else if (!first && (s.state==DV_CONNECTED || s.state==DV_RECONNECTING)) {
             desk_drop_vpn(d,NULL);
             d->vpn->action(DV_DISCONNECT,0);
-        } else if (first && idle) v->route=s.trusted ? VPN_RESUME_REVIEW : VPN_DATE;
+        } else if (first && idle && s.trusted) v->route=VPN_RESUME_REVIEW;
+        else if (first && idle) d->vpn->action(DV_FETCH_TIME,0);
         else if (!first && (idle || s.state==DV_STORAGE)) v->route=VPN_SETTINGS;
         else if (first && s.state==DV_CONNECTED && s.trusted && !d->vpn_link) pick_peer(d,0);
         break;
     case VPN_SETTINGS:
-        if (first && idle) v->route=VPN_DATE;
+        if (first && idle) {
+            desk_vpn_status(d);
+            d->vpn->action(DV_FETCH_TIME,0);
+        }
         else if (!first && (idle || s.state==DV_STORAGE)) v->route=VPN_IDENTITY;
         break;
     case VPN_IDENTITY:

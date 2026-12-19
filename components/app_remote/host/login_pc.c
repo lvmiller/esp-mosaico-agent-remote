@@ -11,6 +11,7 @@ static app_vault_t *vault;
 static desk_t *desk;
 static desk_vpn_status_t status;
 static uint64_t published, serial;
+static uint64_t lookup_ms;
 
 static uint64_t time_ms(void)
 {
@@ -21,6 +22,14 @@ static uint64_t time_ms(void)
 
 static desk_vpn_status_t snapshot(void)
 {
+    uint64_t age = time_ms() - lookup_ms;
+    if (status.clock == DT_FETCHING && age >= 500) status.clock = DT_REVIEW;
+    if (status.clock == DT_REVIEW) {
+        if (age >= 60500) {
+            status.clock = DT_FAILED;
+            status.notice = "Suggestion expired";
+        } else status.suggestion = 1835481599 + age / 1000;
+    }
     if (status.qr_id && time_ms() >= status.qr_deadline)
         status = (desk_vpn_status_t){.trusted = true, .notice = "Simulation expired"};
     return status;
@@ -29,7 +38,12 @@ static desk_vpn_status_t snapshot(void)
 static void action(desk_vpn_action_t act, int64_t utc)
 {
     (void)utc;
-    status = (desk_vpn_status_t){.trusted = true};
+    if (act == DV_FETCH_TIME) {
+        lookup_ms = time_ms();
+        status.clock = DT_FETCHING;
+        return;
+    }
+    status = (desk_vpn_status_t){.trusted = status.trusted || act == DV_CONFIRM_TIME || act == DV_SET_TIME};
     if (act == DV_ENROLL) {
         status.state = DV_LOGIN;
         status.qr_id = ++serial;
@@ -73,7 +87,6 @@ static remote_auth_t unlock(uint64_t epoch, remote_snapshot_t *out)
     if (app_vault_open(&vault, test_store(), true, pass, sizeof pass - 1) != APP_VAULT_OK) return AUTH_ERROR;
     desk = desk_new(vault, &network, epoch + 1, time_ms());
     if (!desk) return AUTH_ERROR;
-    status.trusted = true;
     desk_set_vpn(desk, &vpn);
     return AUTH_OK;
 }

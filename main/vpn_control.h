@@ -9,6 +9,7 @@ typedef struct {
     desk_net_t (*ready)(void);
     uint32_t (*generation)(void);
     void (*detach)(const char *reason);
+    bool (*query_time)(void);
 } vpn_io_t;
 
 // One board, one vault worker. Both arguments have application lifetime.

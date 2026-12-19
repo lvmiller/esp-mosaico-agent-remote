@@ -99,6 +99,7 @@ struct desk {
     desk_link_t *vpn_link;
     desk_vpn_binding_t vpn_route;
     unsigned vpn_frame_ticket;
+    uint64_t utc_first_token;
 #endif
 };
 

@@ -181,6 +181,9 @@ static void refresh(desk_t *d,bool force)
     d->shown.attention=o->attention;
     if (force || memcmp(o,&d->shown,sizeof(*o))) {
         ++o->token;
+#ifdef AGENT_REMOTE_MICROLINK_LIVE
+        if (o->ticking_utc && !d->shown.ticking_utc) d->utc_first_token=o->token;
+#endif
         d->shown=*o;
     }
     d->next_refresh=d->now+150;
@@ -221,10 +224,21 @@ static void open_row(desk_t *d,const panel_row_t *row)
     desk_notice(d,"Target changed or unavailable. Return to the list and select again.");
 }
 
+static bool current_frame(const desk_t *d,const panel_input_t *in)
+{
+    if (in->epoch!=d->shown.epoch) return false;
+#ifdef AGENT_REMOTE_MICROLINK_LIVE
+    // All ticks of one suggestion have the same actions. The display can
+    // trail the worker; a new lookup must never accept an old confirmation.
+    if (d->shown.ticking_utc) return in->token>=d->utc_first_token && in->token<=d->shown.token;
+#endif
+    return in->token==d->shown.token;
+}
+
 static void dispatch(desk_t *d,const panel_input_t *in)
 {
     const panel_t *o=&d->shown;
-    if (in->epoch!=o->epoch || in->token!=o->token || d->storage_fault) return;
+    if (!current_frame(d,in) || d->storage_fault) return;
     if (d->view.selected && d->view.selected->source->sending) return;
     if (in->key==PANEL_TAB && in->value<=REMOTE_HOSTS) {
         leave(d); d->tab=(remote_tab_t)in->value; d->page=0;
@@ -258,7 +272,7 @@ void desk_step(desk_t *d,uint64_t now,const panel_input_t *input)
     // Navigation from that frame cancels before polling or invalidating its token.
     bool leaving=input && d->view.route==VPN_STATUS &&
         (input->key==PANEL_BACK || (input->key==PANEL_TAB && input->value<=REMOTE_HOSTS)) &&
-        input->epoch==d->shown.epoch && input->token==d->shown.token &&
+        current_frame(d,input) &&
         desk_permitted(d) && !d->storage_fault;
     if (leaving) { dispatch(d,input); input=NULL; }
 #endif

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "vpn_control.h"
+#include "time_peer.h"
 #include "vpn_clock.h"
 #include "vpn_live.h"
 #include "vault_storage.h"
@@ -48,7 +49,7 @@ static void destroy(void *p, vpn_keys_t *save)
     memset(&keys, 0, sizeof keys);
 }
 static const vpn_driver_t driver = {prepare, stop, destroy, NULL};
-static const vpn_io_t io = {acquire, release, ready, network, detach};
+static const vpn_io_t io = {acquire, release, ready, network, detach, query_time};
 
 bool vpn_live_start(vpn_session_t *s, unsigned ticket, bool enroll)
 {
@@ -109,6 +110,89 @@ static void approval(void)
     vpn_control_poll();
 }
 
+static void fetch(void)
+{
+    confirm(DV_FETCH_TIME);
+    assert(held && !session.client && port->status().clock == DT_FETCHING);
+    vpn_control_poll();
+}
+
+static void deliver_time(void)
+{
+    // UDP delivery can lag sendto even on loopback. Keep simulated time
+    // fixed while waiting for the worker to consume the one datagram.
+    answer(48);
+    for (int i = 0; i < 100 && port->status().clock == DT_FETCHING; ++i) {
+        if (i) poll(NULL, 0, 2);
+        vpn_control_poll();
+    }
+    assert(port->status().clock != DT_FETCHING);
+}
+
+static void clock_lookup(void)
+{
+    lease = true;
+    server = -1;
+    vpn_control_arm();
+    vpn_control_cancel();
+    port->action(DV_FETCH_TIME, 0);
+    assert(server == -1 && !held && port->status().clock == DT_IDLE);
+    cancel_on_acquire = true;
+    confirm(DV_FETCH_TIME);
+    vpn_control_poll();
+    assert(server == -1 && !held && port->status().clock == DT_IDLE);
+    cancel_on_acquire = false;
+    cancel_on_ready = true;
+    fetch();
+    assert(server == -1 && !held && port->status().clock == DT_IDLE);
+    cancel_on_ready = false;
+    lease = false;
+    fetch();
+    now += 25000;
+    vpn_control_poll();
+    assert(!held && port->status().clock == DT_FAILED);
+    lease = true;
+    fetch();
+    ++generation;
+    vpn_control_poll();
+    assert(!held && port->status().clock == DT_FAILED);
+    close(server);
+    fetch();
+    now += 3000;
+    vpn_control_poll();
+    assert(!held && port->status().clock == DT_FAILED);
+    close(server);
+    fetch();
+    port->action(DV_CANCEL, 0);
+    stamp(3944678400u);
+    answer(48);
+    vpn_control_poll();
+    assert(!held && port->status().clock == DT_IDLE && !port->status().trusted);
+    fetch();
+    stamp(3944678400u);
+    deliver_time();
+    assert(!held && port->status().clock == DT_REVIEW && !port->status().trusted && !offset);
+    now += 60000;
+    port->action(DV_CONFIRM_TIME, 0);
+    assert(!offset && port->status().clock == DT_FAILED && !port->status().trusted);
+    fetch();
+    stamp(3944678400u);
+    deliver_time();
+    now += 1750;
+    vpn_control_poll();
+    assert(port->status().suggestion == 1735689602 && !offset);
+    port->action(DV_CONFIRM_TIME, 0);
+    assert(vpn_wall_utc() == 1735689602 && port->status().trusted && !held && !session.client);
+    fetch();
+    stamp(UINT32_MAX);
+    reply[1] = 0;
+    deliver_time();
+    assert(!held && port->status().clock == DT_FAILED && port->status().trusted);
+    assert(vpn_wall_utc() == 1735689602);
+    port->action(DV_CANCEL, 0);
+    lease = false;
+}
+
 int main(void)
 {
     app_vault_t *vault = NULL;
@@ -118,6 +202,7 @@ int main(void)
     port = vpn_control_attach(&session, &io);
     confirm(DV_ENROLL);
     assert(!held && !session.client && !port->status().trusted);
+    clock_lookup();
     port->action(DV_SET_TIME, 1800000000);
     confirm(DV_ENROLL);
     vpn_control_poll();
@@ -186,7 +271,7 @@ int main(void)
     strcpy(event.url, "https://login.tailscale.com/a/another");
     vpn_control_poll();
     assert(!vpn_control_code(second, NULL));
-    assert(port->status().qr_deadline == 120000);
+    assert(port->status().qr_deadline == (uint64_t)now + 1);
     now++;
     assert(!vpn_control_code(port->status().qr_id, NULL));
     approval();
@@ -248,6 +333,13 @@ int main(void)
     approval();
     assert(!session.client && !held);
 
+    fetch();
+    vpn_block(&session);
+    assert(vpn_control_lock() == VPN_CLOSED && !held);
+    close(server);
+    assert(vpn_unlock(&session, vault, 2, &driver));
+    port = vpn_control_attach(&session, &io);
+    assert(port->status().clock == DT_IDLE && !port->status().suggestion);
     uint64_t locked = login();
     delayed = true;
     vpn_block(&session);
